@@ -31,15 +31,11 @@ button:hover{border-color:#3b4660}button[aria-pressed=true]{background:#2a3247;b
 #sc b{color:var(--acc)}
 .board .mu{display:flex;align-items:center;gap:6px;padding:4px 8px;font:700 18px "Barlow Condensed",sans-serif}
 .mu span{padding:2px 8px;border-radius:5px}.mu .c{background:var(--cle);color:var(--cle2)}.mu .g{background:var(--gsw);color:var(--gsw2)}.mu i{font-style:normal;color:var(--mute);font-weight:500}
-.cams{position:absolute;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;max-width:60%}
-.cams button{background:rgba(8,10,16,.82);min-height:36px;padding:0 10px;font-size:14px}
 #handler{position:absolute;left:12px;bottom:12px;background:rgba(8,10,16,.82);border-radius:8px;padding:6px 12px;font-size:15px;pointer-events:none}
 @media (max-width:640px){
 #view{height:min(62svh,135vw)}
 .board{top:8px;left:8px}.board div{padding:2px 8px}.board b{font-size:20px}.board small{font-size:11px}.board .mu{font-size:15px;padding:2px 6px}
-.cams{top:auto;bottom:8px;left:8px;right:8px;max-width:none;flex-wrap:nowrap}
-.cams button{flex:1;min-height:34px;padding:0 4px;font-size:13px}
-#handler{left:8px;bottom:50px;padding:4px 10px;font-size:13px}
+#handler{left:8px;bottom:8px;padding:4px 10px;font-size:13px}
 }
 #load{position:absolute;inset:0;display:grid;place-items:center;background:#06080d;color:var(--mute);font-size:16px}
 #load .bar{width:min(320px,70vw);height:6px;background:var(--line);border-radius:3px;margin-top:10px;overflow:hidden}#load i{display:block;height:100%;width:0;background:var(--acc)}
@@ -48,12 +44,6 @@ button:hover{border-color:#3b4660}button[aria-pressed=true]{background:#2a3247;b
   <div id="view">
     <canvas id="cv" role="img" aria-label="3D court with players and ball"></canvas>
     <div class="board" aria-live="off"><div class="mu" aria-label="Cavaliers at Warriors, December 25, 2015"><span class="c">CLE</span><i>@</i><span class="g">GSW</span></div><div><small>Qtr</small><b id="qt">1</b></div><div><small>Clock</small><b id="gc">12:00</b></div><div id="sc"><small>Shot</small><b id="scv">24</b></div></div>
-    <div class="cams" role="group" aria-label="Camera">
-      <button data-cam="broadcast" aria-pressed="true">Broadcast</button>
-      <button data-cam="overhead" aria-pressed="false">Overhead</button>
-      <button data-cam="baseline" aria-pressed="false">Baseline</button>
-      <button data-cam="ball" aria-pressed="false">Follow ball</button>
-    </div>
     <div id="handler">Ball: —</div>
     <div id="load"><div>Loading tracking data <span id="lb">0 MB</span><div class="bar"><i id="lbar"></i></div></div></div>
   </div>
@@ -71,7 +61,16 @@ button:hover{border-color:#3b4660}button[aria-pressed=true]{background:#2a3247;b
 .tick{position:absolute;top:30px;width:2px;height:8px;border-radius:1px}
 .qmark{position:absolute;top:0;font:500 13px Barlow;color:var(--mute);transform:translateX(-50%)}
 .tl:has(input:focus-visible) #knob{outline:2px solid var(--acc);outline-offset:2px}
-.sp{margin-left:auto;display:flex;gap:8px;align-items:center;color:var(--mute);font-size:15px}
+.sp{margin-left:auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:var(--mute);font-size:15px}
+.cams{display:flex}
+.cams button{border-radius:0;margin-left:-1px;padding:0 12px}
+.cams button:first-child{border-radius:8px 0 0 8px;margin-left:0}.cams button:last-child{border-radius:0 8px 8px 0}
+.cams button[aria-pressed=true]{position:relative;z-index:1}
+@media (max-width:640px){
+.row{gap:6px}.row>button{flex:1;padding:0 6px}
+.sp{margin-left:0;width:100%;gap:6px}.cams{width:100%}.cams button{flex:1;padding:0 4px;font-size:14px}
+.sp label{display:none}.sp select,#trail{flex:1}
+}
 </style>
 <section class="ctrl" aria-label="Playback">
   <div class="tl">
@@ -85,7 +84,11 @@ button:hover{border-color:#3b4660}button[aria-pressed=true]{background:#2a3247;b
     <button id="back" aria-label="Back 5 seconds">−5s</button>
     <button id="fwd" aria-label="Forward 5 seconds">+5s</button>
     <button data-q="1">Q1</button><button data-q="2">Q2</button><button data-q="3">Q3</button><button data-q="4">Q4</button>
-    <span class="sp"><label for="speed">Speed</label>
+    <span class="sp">
+      <span class="cams" role="group" aria-label="Camera">
+        <button data-cam="ball" aria-pressed="true">Follow ball</button><button data-cam="broadcast" aria-pressed="false">Broadcast</button><button data-cam="overhead" aria-pressed="false">Overhead</button><button data-cam="baseline" aria-pressed="false">Baseline</button>
+      </span>
+      <label for="speed">Speed</label>
       <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
       <button id="trail" aria-pressed="true">Ball trail</button></span>
   </div>
@@ -138,7 +141,7 @@ const FPS = 25;
 
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let N=0, ball, pxy, gcA, scA, pid, qA, meta, roster;
-let t = 0, playing = false, speed = 1, cam = 'broadcast', followP = -1, trailOn = true;
+let t = 0, playing = false, speed = 1, cam = 'ball', followP = -1, trailOn = true;
 
 const view = $('view'), cv = $('cv');
 const R = new THREE.WebGLRenderer({canvas: cv, antialias: true});
@@ -891,7 +894,35 @@ function broadcastPose(fx = 0, fz = 0) {
   const d = Math.max(64, Math.min(115, 34 / Math.tan(hHalf))), el = THREE.MathUtils.degToRad(29);
   return {p: [fx * 0.55, 3 + d * Math.sin(el), fz + 4 + d * Math.cos(el)], t: [fx, 3, fz + 4]};
 }
+// the follow camera: from the near sideline, a little above the play, far enough back to show the
+// players around the ball (further on narrow screens, which see less of the court sideways)
+function followPose(f) {
+  const hHalf = Math.atan(Math.tan(THREE.MathUtils.degToRad(C.fov / 2)) * C.aspect);
+  const d = Math.max(56, Math.min(95, 34 / Math.tan(hHalf))), el = THREE.MathUtils.degToRad(30);
+  return {p: [f.x, f.y + d * Math.sin(el), f.z + d * Math.cos(el)], t: [f.x, f.y, f.z]};
+}
+// what it looks at: the ball, held at chest height while dribbled so the view doesn't bob, rising
+// partway with a shot or lob
+const folW = new THREE.Vector3(), folV = new THREE.Vector3(), folD = new THREE.Vector3();
+function ballFocus() {
+  const b = ballM.position;
+  return folW.set(b.x, Math.min(6, 3 + 0.3 * Math.max(0, b.y - 3)), b.z);
+}
+// the look-at point rides a critically damped spring (exact step, so the same at any frame rate);
+// the camera moves with it, keeping whatever orbit and zoom the viewer chose. A jump in game time cuts.
+function follow(dt, want, cut, w) {
+  if (cut) folD.copy(want).sub(ctl.target), folV.set(0, 0, 0);
+  else {
+    const h = Math.min(dt, 0.5), e = Math.exp(-w * h);
+    for (const k of ['x', 'y', 'z']) {
+      const o = ctl.target[k] - want[k], j = folV[k] + w * o;
+      folD[k] = want[k] + (o + j * h) * e - ctl.target[k]; folV[k] = (folV[k] - w * j * h) * e;
+    }
+  }
+  ctl.target.add(folD); C.position.add(folD);
+}
 const CAMS = {
+  get ball() { return followPose(ballFocus()); },
   get broadcast() { return broadcastPose(camF.x, camF.z - 4); },
   overhead: {p: [0, 95, 0.1], t: [0, 0, 0]},
   baseline: {p: [-62, 14, 13], t: [8, 4, -2]}
@@ -933,7 +964,7 @@ document.querySelectorAll('[data-cam]').forEach(b => b.onclick = () => setCam(b.
 
 function size() { const w = view.clientWidth, h = view.clientHeight; R.setSize(w, h, false); C.aspect = w/h; C.updateProjectionMatrix(); }
 const ro = new ResizeObserver(size); ro.observe(view); size();
-{ const b = broadcastPose(); C.position.set(...b.p); ctl.target.set(...b.t); }
+{ const b = followPose(new THREE.Vector3(0, 3, 0)); C.position.set(...b.p); ctl.target.set(...b.t); }
 
 const fmt = ds => { const s = ds/10, m = Math.floor(s/60); return m + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
 const fmtSc = v => v === 65535 ? '—' : (v/10 < 10 ? (v/10).toFixed(1) : String(Math.floor(v/10)));
@@ -1096,10 +1127,10 @@ function render(now, dt, draw = true) {
     if (k >= 1) tween = null;
   } else if (cam === 'broadcast') {
     trackPlay(dt, on, jump);
-  } else if (cam === 'ball' || followP >= 0) {
-    const tgt = followP >= 0 ? pm[followP].position.clone().setY(3) : ballM.position.clone().setY(Math.min(ballM.position.y, 6));
-    const d = tgt.clone().sub(ctl.target).multiplyScalar(0.08);
-    ctl.target.add(d); C.position.add(d);
+  } else if (followP >= 0) {
+    follow(dt, folW.copy(pm[followP].position).setY(3), jump, 4);
+  } else if (cam === 'ball') {
+    follow(dt, ballFocus(), jump, 3.5);
   }
   ctl.update();
   R.render(S, C);
@@ -1127,7 +1158,7 @@ function markLineup() {
 $('lineups').addEventListener('click', e => {
   const b = e.target.closest('[data-p]'); if (!b) return;
   const r = +b.dataset.p;
-  if (followP === r) { followP = -1; setCam('broadcast'); return; }
+  if (followP === r) { followP = -1; setCam('ball'); return; }
   followP = r; cam = 'player';
   document.querySelectorAll('[data-cam]').forEach(x => x.setAttribute('aria-pressed', 'false'));
   const p = pm[r].position; flyTo([p.x, 20, p.z + 30], [p.x, 3, p.z]);

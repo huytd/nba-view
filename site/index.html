@@ -507,7 +507,7 @@ function setupKit(k) {
   // Arena lighting falls on the court: the crowd sits dimmer and a little less saturated than the
   // floor, the upper deck more so, as on a broadcast, so the play stands out.
   kit.court.traverse(o => {
-    const k = o.isMesh && {StandsLower: 0.9, StandsUpper: 0.8}[o.name];
+    const k = o.isMesh && {StandsLower: 0.82, StandsUpper: 0.68}[o.name];
     if (!k) return;
     o.material = o.material.clone(); o.material.color.setScalar(k);
     o.material.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n\tdiffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114))), diffuseColor.rgb, 0.72);'); };

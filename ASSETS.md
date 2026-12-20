@@ -8,8 +8,9 @@ rebuilt at any time. The replay page (`site/index.html`) uses them; see "In the 
 
 ```
 site/assets/court.glb      arena: maple floor with NBA markings in gold, royal-blue keys and apron
-                           (home wordmarks, centre emblem), hoops + nets, benches, courtside fans,
-                           scorer's table, LED ribbon, two-tier stands, jumbotron  (212k tris, 9.6 MB)
+                           (home wordmarks, centre emblem), hoops + nets, red bench chairs,
+                           courtside fans, scorer's table, LED boards around the floor and between
+                           the decks, two-tier stands with a home crowd, jumbotron (221k tris, 10.8 MB)
 site/assets/player.glb     one rigged player, 30 bones, 17 baked clips          (67k tris, 3.1 MB)
 site/assets/player.json    clip metadata: duration, loop, native speed, direction, release/catch time
 site/player-kit.js         loader + Player class (team colours, numbers, clip blending, locomotion)
@@ -180,8 +181,10 @@ load, it keeps the drawn court and cylinder markers. What each player does comes
   team or league logos are reproduced.
 - **Arena.** The shot clocks and the four scoreboard screens show the frame's game and shot
   clock. The floor mirrors the players, stanchions and tables (not the crowd or overlays) with a
-  Fresnel weight; skipped on small or low-core devices. The crowd is dimmed and slightly
-  desaturated so the lit court stands out.
+  Fresnel weight; skipped on small or low-core devices. The stands are a painted home crowd
+  (heads and shoulders above the seat backs, mostly blue and gold), dimmed and slightly
+  desaturated so the lit court stands out; courtside fans are modelled, seated, with real
+  proportions.
 - **Broadcast camera** pans with the play from the sideline like a TV main camera (a spring
   toward the ball, pulled toward the players' centre), framing about 64 ft of court; it cuts
   rather than pans after a scrub. The roof, scoreboard and lights hide in the overhead view.

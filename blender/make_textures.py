@@ -135,35 +135,93 @@ def wood(out, W=4096, Hh=2048):
     im.save(out, quality=88)
 
 
-def crowd(out, W=2048, Hh=1024, rows=16):
-    """Seated crowd seen from the court: rows of heads and torsos, seat backs between."""
-    im = Image.new('RGB', (W, Hh), (22, 22, 28))
+def crowd(out, W=4096, Hh=2048, rows=16):
+    """Seated home crowd seen from the court, one row of the stands per 1/16 of the height
+    (see build_court.stands: 140 ft of seating per texture width, about 29 px per ft).
+    Real proportions: small heads over shoulders and torsos, hair, caps, the odd raised arm or
+    phone screen, empty seats; shirts mostly the home blue and gold."""
+    SS = 2
+    w, h = W * SS, Hh * SS
+    im = Image.new('RGB', (w, h), (14, 17, 30))
     g = ImageDraw.Draw(im)
-    rh = Hh / rows
-    shirt_cols = [(200, 30, 40), (30, 60, 150), (240, 190, 40), (230, 230, 230), (30, 30, 35),
-                  (120, 120, 130), (20, 90, 60), (160, 30, 60), (250, 250, 250), (60, 70, 100),
-                  (190, 120, 60), (90, 40, 20)]
-    skin = [(240, 200, 170), (200, 150, 110), (140, 95, 65), (90, 60, 40), (60, 40, 30)]
+    rh = h / rows
+    seat_px = 1.75 * w / 140                       # a seat is 21 in wide
+    shirts = ([(253, 192, 45)] * 5 + [(29, 66, 138)] * 5 + [(242, 242, 242)] * 3 + [(30, 32, 36)] * 3
+              + [(110, 116, 128)] * 2 + [(134, 0, 56)] + [(22, 48, 94)] * 2 + [(200, 40, 40)] + [(40, 110, 70)])
+    skins = [(230, 184, 150), (207, 155, 116), (168, 113, 76), (122, 74, 48), (87, 52, 33)]
+    hairs = [(30, 22, 18), (52, 38, 28), (20, 20, 20), (120, 86, 52), (150, 150, 150), (190, 150, 90)]
+    seat_c = (20, 28, 56)
+
+    def shade(c, k):
+        return tuple(int(max(0, min(255, v * k))) for v in c)
+
     for r in range(rows):
         y0 = r * rh
-        g.rectangle([0, y0 + rh * 0.78, W, y0 + rh], fill=(40, 38, 46))    # seat row / step
-        x = rng.uniform(0, 10)
-        while x < W:
-            wpx = rng.uniform(24, 32)
-            if rng.random() < 0.93:
-                c = shirt_cols[rng.integers(len(shirt_cols))]
-                c = tuple(int(v * rng.uniform(0.75, 1.0)) for v in c)
-                g.rounded_rectangle([x + 3, y0 + rh * 0.42, x + wpx - 3, y0 + rh * 0.95], 6, fill=c)
-                s = skin[rng.integers(len(skin))]
-                hy = y0 + rh * rng.uniform(0.16, 0.26)
-                hr = rh * 0.15
-                g.ellipse([x + wpx / 2 - hr, hy, x + wpx / 2 + hr, hy + 2.2 * hr], fill=s)
-                if rng.random() < 0.6:
-                    hc = (20, 15, 12) if rng.random() < 0.7 else (120, 90, 50)
-                    g.chord([x + wpx / 2 - hr, hy - 1, x + wpx / 2 + hr, hy + 1.6 * hr], 180, 360, fill=hc)
-            x += wpx
-    im = im.filter(ImageFilter.GaussianBlur(0.7))
-    im.save(out, quality=84)
+        g.rectangle([0, y0 + rh * 0.86, w, y0 + rh], fill=(24, 26, 36))          # step / riser
+        x = rng.uniform(0, seat_px)
+        while x < w:
+            ww = seat_px * rng.uniform(0.92, 1.08)
+            cx = x + ww / 2
+            if rng.random() < 0.06:                                               # empty seat
+                g.rounded_rectangle([x + ww * 0.1, y0 + rh * 0.45, x + ww * 0.9, y0 + rh * 0.92], ww * 0.12, fill=seat_c)
+                x += ww
+                continue
+            c = shade(shirts[rng.integers(len(shirts))], rng.uniform(0.8, 1.0))
+            sk = skins[rng.integers(len(skins))]
+            dy = rh * rng.uniform(-0.04, 0.04)                                    # posture
+            top = y0 + rh * 0.42 + dy                                             # shoulder line
+            # A row of the stands squashes the texture about 0.73x vertically on screen, so
+            # shapes are drawn taller than they should look (heads 1.6x as tall as wide).
+            hw = ww * rng.uniform(0.19, 0.22)
+            hh = hw * 1.6
+            raised = rng.random() < 0.05
+            if raised:                                                            # an arm up, sleeve and hand
+                sx = rng.choice([-1, 1])
+                ax = cx + sx * ww * 0.36
+                g.rounded_rectangle([ax - ww * 0.09, top - rh * 0.42, ax + ww * 0.09, top + rh * 0.12], ww * 0.08, fill=sk)
+                g.rounded_rectangle([ax - ww * 0.11, top - rh * 0.02, ax + ww * 0.11, top + rh * 0.2], ww * 0.09, fill=c)
+                g.ellipse([ax - ww * 0.1, top - rh * 0.52, ax + ww * 0.1, top - rh * 0.36], fill=sk)
+            g.rounded_rectangle([cx - ww * 0.45, top, cx + ww * 0.45, y0 + rh * 0.96], ww * 0.2, fill=c)
+            g.rounded_rectangle([cx - ww * 0.40, top + rh * 0.02, cx + ww * 0.40, top + rh * 0.10], ww * 0.1, fill=shade(c, 1.12))  # lit shoulders
+            if rng.random() < 0.10:                                               # a number / print on the shirt
+                g.rectangle([cx - ww * 0.1, top + rh * 0.16, cx + ww * 0.1, top + rh * 0.30], fill=(255, 255, 255) if c[0] < 140 else (29, 66, 138))
+            # neck and head, sitting into the shoulders
+            hy = top - hh * 0.80
+            g.rectangle([cx - hw * 0.5, hy + hh * 0.5, cx + hw * 0.5, top + rh * 0.04], fill=shade(sk, 0.82))
+            g.ellipse([cx - hw, hy - hh, cx + hw, hy + hh], fill=shade(sk, 0.86))
+            g.ellipse([cx - hw * 0.98, hy - hh * 0.98, cx + hw * 0.6, hy + hh * 0.92], fill=sk)    # lit from the court side
+            st = rng.random()
+            if st < 0.12:                                                         # cap
+                cap = [(29, 66, 138), (253, 192, 45), (20, 20, 20), (240, 240, 240)][rng.integers(4)]
+                g.chord([cx - hw * 1.06, hy - hh * 1.1, cx + hw * 1.06, hy + hh * 0.5], 180, 360, fill=cap)
+                g.rectangle([cx - hw * 1.1, hy - hh * 0.32, cx + hw * 1.25, hy - hh * 0.2], fill=shade(cap, 0.8))
+            elif st < 0.85:                                                       # hair
+                hc = hairs[rng.integers(len(hairs))]
+                g.chord([cx - hw * 1.05, hy - hh * 1.07, cx + hw * 1.05, hy + hh * 0.75], 180, 360, fill=hc)
+                if rng.random() < 0.2:                                            # longer hair to the shoulders
+                    g.rectangle([cx - hw * 1.05, hy - hh * 0.2, cx - hw * 0.72, hy + hh * 1.2], fill=hc)
+                    g.rectangle([cx + hw * 0.72, hy - hh * 0.2, cx + hw * 1.05, hy + hh * 1.2], fill=hc)
+            if rng.random() < 0.03:                                               # phone screen
+                g.rectangle([cx + ww * 0.05, hy - hh * 0.1, cx + ww * 0.18, hy + hh * 0.55], fill=(190, 225, 255))
+            x += ww
+        # seat backs of the row in front hide the laps and legs
+        g.rectangle([0, y0 + rh * 0.80, w, y0 + rh * 0.98], fill=seat_c)
+        g.rectangle([0, y0 + rh * 0.80, w, y0 + rh * 0.82], fill=shade(seat_c, 1.6))
+        # the row in front casts a little shadow on the bottom of this one
+        sh = Image.new('L', (w, int(rh * 0.25)), 0)
+        grad = np.linspace(0, 90, sh.height, dtype=np.float32)[:, None].repeat(w, 1)
+        dark = Image.fromarray(grad.astype(np.uint8))
+        band = im.crop((0, int(y0 + rh * 0.75), w, int(y0 + rh * 0.75) + sh.height))
+        band = Image.composite(Image.new('RGB', band.size, (8, 8, 12)), band, dark)
+        im.paste(band, (0, int(y0 + rh * 0.75)))
+    im = im.resize((W, Hh), Image.LANCZOS).filter(ImageFilter.GaussianBlur(0.4))
+    # light from the court and the catwalks: each row brighter at the top (faces, shoulders) and
+    # darker down the torsos, plus a fine noise so flat colours read as cloth
+    a = np.asarray(im, np.float32)
+    t = (np.arange(Hh) % (Hh / rows)) / (Hh / rows)
+    a *= (1.08 - 0.32 * t ** 1.3)[:, None, None]
+    a *= 1 + rng.normal(0, 0.035, a.shape[:2])[..., None]
+    Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).save(out, quality=82)
 
 
 def net(out, S=512):
@@ -198,20 +256,25 @@ def basketball(out, W=1024, Hh=512):
 
 
 def ads(out, W=2048, Hh=128):
-    """LED ribbon / scorer's table panel: generic arena graphics, no real brands."""
+    """LED ribbon / scorer's table panel: the home team's words and generic arena graphics, no
+    real brands."""
     im = Image.new('RGB', (W, Hh), (8, 12, 30))
     g = ImageDraw.Draw(im)
-    blocks = [((12, 30, 90), 'HOME COURT', (255, 199, 44)), ((140, 0, 40), 'DEFENSE', (255, 255, 255)),
-              ((0, 0, 0), '24', (255, 60, 40)), ((20, 70, 160), 'TIP-OFF', (255, 255, 255)),
-              ((255, 199, 44), 'LET\'S GO', (12, 30, 90)), ((30, 30, 30), 'REPLAY', (120, 220, 255))]
-    bw = W / len(blocks)
-    for i, (bg, txt, fg) in enumerate(blocks):
-        g.rectangle([i * bw, 0, (i + 1) * bw, Hh], fill=bg)
-        px = int(Hh * 0.55)
-        while px > 10 and g.textlength(txt, font=font(px)) > bw * 0.84:   # fit text inside its panel
+    blocks = [(2, ROYAL, 'GOLDEN STATE WARRIORS', GOLD), (1, (140, 0, 40), 'DEFENSE', (255, 255, 255)),
+              (1, GOLD, "LET'S GO", ROYAL), (2, (12, 22, 60), 'GOLDEN STATE WARRIORS', (255, 255, 255)),
+              (1, (20, 70, 160), 'TIP-OFF', (255, 255, 255)), (1, (30, 30, 30), 'REPLAY', (120, 220, 255))]
+    unit = W / sum(b[0] for b in blocks)
+    x = 0
+    for span, bg, txt, fg in blocks:
+        bw = span * unit
+        g.rectangle([x, 0, x + bw, Hh], fill=bg)
+        g.rectangle([x, 0, x + bw, Hh * 0.06], fill=tuple(min(255, int(v * 1.3) + 20) for v in bg))
+        px = int(Hh * 0.56)
+        while px > 10 and g.textlength(txt, font=font_x(px)) > bw * 0.86:   # fit text inside its panel
             px -= 2
-        g.text(((i + 0.5) * bw, Hh / 2), txt, font=font(px), fill=fg, anchor='mm')
-    im.save(out, quality=88)
+        g.text((x + bw / 2, Hh / 2), txt, font=font_x(px), fill=fg, anchor='mm')
+        x += bw
+    im.save(out, quality=90)
 
 
 def arc_text(im, text, cx, cy, r, fnt, fill, top=True, spread=150):

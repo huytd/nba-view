@@ -262,26 +262,75 @@ def chair(color='202227'):
     m = mat('Seat_' + color, color, 0.55)
     legs = mat('ChairLegs', '8a8f99', 0.4, 0.7)
     parts = [rbox('c_seat', (0, 0, 1.45), (1.6, 1.6, 0.35), 0.12, 2, m),
-             rbox('c_back', (0, 0.72, 2.45), (1.6, 0.28, 1.7), 0.12, 2, m),
+             rbox('c_back', (0, 0.72, 2.2), (1.55, 0.24, 1.15), 0.12, 2, m),     # low padded back
              rbox('c_leg1', (0, -0.55, 0.65), (1.3, 0.12, 1.3), 0, 1, legs),
              rbox('c_leg2', (0, 0.55, 0.65), (1.3, 0.12, 1.3), 0, 1, legs)]
     return join('chair', parts)
 
 
-def fan(shirt, skin, hair):
-    """Seated toy-style spectator, same look as the players (big rounded head). Faces -Y."""
+def ell(name, center, radii, material, segs=14, rings=8):
+    """Ellipsoid (smooth shaded)."""
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=segs, ring_count=rings, radius=1, location=center)
+    ob = bpy.context.object; ob.name = name
+    ob.scale = radii
+    apply_all(ob)
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    ob.data.materials.append(material)
+    return ob
+
+
+def limb(name, a, b, r0, r1, material, verts=10):
+    """Tapered round limb from point a (radius r0) to point b (radius r1), capped."""
+    a, b = Vector(a), Vector(b)
+    d = b - a
+    bpy.ops.mesh.primitive_cone_add(vertices=verts, radius1=r0, radius2=r1, depth=d.length,
+                                    location=(a + b) / 2)
+    ob = bpy.context.object; ob.name = name
+    ob.rotation_mode = 'QUATERNION'
+    ob.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(d.normalized())
+    apply_all(ob)
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    ob.data.set_sharp_from_angle(angle=math.radians(50))
+    ob.data.materials.append(material)
+    return ob
+
+
+def fan(shirt, skin, hair, extra=None):
+    """Seated spectator with real proportions (about 900 triangles). Faces -Y, sits on a seat
+    whose top is at 1.62 ft. extra: a cap colour material, or None."""
+    pants = mat('FanPants', '2a3140', 0.8)
+    shoe = mat('FanShoe', 'e6e6e6', 0.6)
     parts = []
-    parts.append(rbox('f_torso', (0, 0.15, 2.55), (1.15, 0.75, 1.5), 0.3, 2, shirt))
-    parts.append(rbox('f_head', (0, 0.10, 4.25), (0.95, 0.85, 1.6), 0.38, 3, skin))
-    parts.append(rbox('f_hair', (0, 0.14, 4.82), (1.0, 0.9, 0.55), 0.26, 3, hair))
-    nose = cyl('f_nose', (0, -0.38, 4.05), 0.09, 0.3, 10, skin, rot=(math.radians(70), 0, 0))
-    parts.append(nose)
+    lean = rnd.uniform(-0.06, 0.10)                       # some sit back, some lean in
+    sh = Vector((0, 0.12 - lean, 3.08))                   # shoulder centre
+    parts.append(rbox('f_torso', (0, 0.12 - lean / 2, 2.35), (1.18, 0.62, 1.55), 0.26, 2, shirt))
+    parts.append(limb('f_neck', sh + Vector((0, 0, -0.05)), sh + Vector((0, -0.02, 0.32)), 0.15, 0.14, skin, 8))
+    hc = sh + Vector((0, -0.05, 0.68))                    # head centre
+    parts.append(ell('f_head', hc, (0.29, 0.33, 0.39), skin, 14, 9))
+    style = rnd.random()
+    if extra is not None and style < 0.18:                # cap with a brim
+        parts.append(ell('f_cap', hc + Vector((0, 0.02, 0.13)), (0.31, 0.35, 0.27), extra, 14, 7))
+        parts.append(rbox('f_brim', hc + Vector((0, -0.36, 0.16)), (0.42, 0.34, 0.05), 0.04, 1, extra))
+    elif style < 0.80:                                    # short hair
+        parts.append(ell('f_hair', hc + Vector((0, 0.04, 0.08)), (0.305, 0.345, 0.34), hair, 14, 8))
+    elif style < 0.92:                                    # long hair down the back
+        parts.append(ell('f_hair', hc + Vector((0, 0.06, 0.02)), (0.32, 0.35, 0.42), hair, 14, 8))
+        parts.append(rbox('f_hairback', hc + Vector((0, 0.18, -0.45)), (0.55, 0.22, 0.7), 0.1, 2, hair))
     for sx in (-1, 1):
-        parts.append(cyl('f_thigh', (sx * 0.28, -0.35, 1.75), 0.2, 1.1, 12, mat('FanPants', '2a3344', 0.7), rot=(math.pi / 2, 0, 0)))
-        parts.append(cyl('f_shin', (sx * 0.28, -0.9, 0.85), 0.16, 1.7, 12, mat('FanPants', '2a3344', 0.7)))
-        parts.append(rbox('f_shoe', (sx * 0.28, -1.05, 0.12), (0.34, 0.6, 0.24), 0.1, 2, mat('FanShoe', 'e8e8e8', 0.6)))
-        arm = cyl('f_arm', (sx * 0.68, -0.15, 2.4), 0.13, 1.2, 12, skin, rot=(math.radians(35), 0, 0))
-        parts.append(arm)
+        s0 = sh + Vector((sx * 0.58, 0, -0.08))
+        el = Vector((sx * 0.66, -0.12 - lean, 2.15))
+        hand = Vector((sx * 0.40, -0.95, 1.95))
+        if rnd.random() < 0.06:                           # cheering: hand up
+            el = s0 + Vector((sx * 0.2, -0.1, 0.9)); hand = el + Vector((0, -0.05, 0.9))
+        parts.append(limb('f_uarm', s0, el, 0.16, 0.13, shirt, 8))
+        parts.append(limb('f_farm', el, hand, 0.12, 0.09, skin, 8))
+        parts.append(ell('f_hand', hand, (0.09, 0.12, 0.08), skin, 8, 5))
+        hip, knee, ank = Vector((sx * 0.30, 0.05, 1.82)), Vector((sx * 0.32, -1.30, 1.88)), Vector((sx * 0.34, -1.42, 0.22))
+        parts.append(limb('f_thigh', hip, knee, 0.24, 0.18, pants, 10))
+        parts.append(limb('f_shin', knee, ank, 0.16, 0.12, pants, 10))
+        parts.append(rbox('f_shoe', ank + Vector((0, -0.18, -0.12)), (0.30, 0.78, 0.24), 0.09, 2, shoe))
     return join('fan', parts)
 
 
@@ -296,15 +345,17 @@ def place(ob, loc, yaw):
 
 def seating():
     chairs, fans = [], []
-    shirts = [mat('FanShirt_%d' % i, c, 0.7) for i, c in enumerate(
-        ['1d428a', 'ffc72c', 'ffffff', '860038', '2b2b2b', 'e2552b', '3aa35b', '7d4ab3'])]
-    skins = [mat('FanSkin_%d' % i, c, 0.6) for i, c in enumerate(['f1c3a2', 'd99b74', 'a8684a', '6b3f2a'])]
-    hairs = [mat('FanHair_%d' % i, c, 0.8) for i, c in enumerate(['2a1d17', '4a3226', '9a6a3a', '161616'])]
+    # a home crowd: mostly blue and gold, some white and black, a few visitors' wine
+    shirts = [mat('FanShirt_%d' % i, c, 0.75) for i, c in enumerate(
+        ['1d428a', 'fdc02d', '1d428a', 'fdc02d', 'f2f2f2', '222428', '6e7480', '860038', '16305e'])]
+    skins = [mat('FanSkin_%d' % i, c, 0.6) for i, c in enumerate(['e6b896', 'cf9b74', 'a8714c', '7a4a30', '573421'])]
+    hairs = [mat('FanHair_%d' % i, c, 0.8) for i, c in enumerate(['2a1d17', '4a3226', '9a6a3a', '161616', '8c8c8c'])]
+    caps = [mat('FanCap_%d' % i, c, 0.7) for i, c in enumerate(['1d428a', 'fdc02d', '111111'])]
 
     def seat(x, y, yaw, color='202227', p_fan=0.8):
         chairs.append(place(chair(color), (x, y, 0), yaw))
         if rnd.random() < p_fan:
-            f = fan(rnd.choice(shirts), rnd.choice(skins), rnd.choice(hairs))
+            f = fan(rnd.choice(shirts), rnd.choice(skins), rnd.choice(hairs), rnd.choice(caps))
             fans.append(place(f, (x, y, 0), yaw))
 
     # courtside rows along the near sideline (y < 0): face the court (+y)
@@ -314,7 +365,7 @@ def seating():
             seat(x, y - 0 * row, math.pi, p_fan=0.85)
     # far sideline: scorer's table in the middle, team benches either side, seats beyond
     for sx in (-1, 1):
-        color = '1d428a' if sx < 0 else '860038'
+        color = 'a3161f'                     # red bench chairs
         for i in range(9):
             seat(sx * (17 + i * 2.2), 30.2, 0, color, p_fan=0.0)
         for i in range(4):
@@ -346,7 +397,7 @@ def scorers_table():
     # tile the ad strip 3 times along the table
     for l in led.data.uv_layers[0].data:
         l.uv = (l.uv[0] * 3.0, l.uv[1])
-    led.data.materials.append(mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.6))
+    led.data.materials.append(mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.25))
     return [t, led]
 
 
@@ -432,7 +483,8 @@ def stands():
         return mesh_from(name, verts, faces, uvs, material)
 
     base = [(x, y, 0.0) for (x, y, z) in rings_l[0]]
-    out.append(band('StandsFrontWall', base, rings_l[0], wall))
+    # the wall in front of the first row is a lit LED board, as courtside signage on TV
+    out.append(band('CourtsideLED', base, rings_l[0], mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.25), uv_scale=9))
     # LED ribbon fascia between the decks
     top_l = rings_l[-1]
     ribbon_bot = [(x, y, z + 0.0) for (x, y, z) in top_l]
@@ -440,7 +492,7 @@ def stands():
     for i in range(N):
         p, n, L = rr_point(68 + 16 * 2.9, 44 + 16 * 2.9, 16 + 16 * 2.9, i / N)
         ribbon_top.append((p.x, p.y, 30.0))
-    out.append(band('LEDRibbon', ribbon_bot, ribbon_top, mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.6), uv_scale=14))
+    out.append(band('LEDRibbon', ribbon_bot, ribbon_top, mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.25), uv_scale=14))
     # connect the ribbon top to the upper deck front
     out.append(band('DeckFascia', ribbon_top, [(x, y, 34.0) for (x, y, z) in rings_u[0]], wall))
     # back wall up to the roof
@@ -456,8 +508,8 @@ def roof_and_board():
     # center-hung video board
     frame = mat('BoardFrame', '15171d', 0.4, 0.5)
     out.append(rbox('ScoreboardFrame', (0, 0, 58), (27, 21, 16.5), 0.6, 2, frame))
-    out.append(rbox('ScoreboardRingTop', (0, 0, 67.2), (24, 18, 1.6), 0.4, 2, mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.6)))
-    out.append(rbox('ScoreboardRingBot', (0, 0, 48.8), (22, 16, 1.6), 0.4, 2, mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.6)))
+    out.append(rbox('ScoreboardRingTop', (0, 0, 67.2), (24, 18, 1.6), 0.4, 2, mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.25)))
+    out.append(rbox('ScoreboardRingBot', (0, 0, 48.8), (22, 16, 1.6), 0.4, 2, mat('LED', 'ffffff', 0.5, image='ads.jpg', emit=1.25)))
     scr = mat('Screen', 'ffffff', 0.4, image='screen.jpg', emit=1.4)
     planes = []
     for (loc, rot, sc) in (((0, -10.56, 58), (math.pi / 2, 0, 0), (25, 14.5, 1)),

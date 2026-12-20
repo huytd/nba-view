@@ -129,6 +129,10 @@ button:hover{border-color:#3b4660}button[aria-pressed=true]{background:#2a3247;b
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/environments/RoomEnvironment.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/Pass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
 <script src="player-kit.js"></script>
 <script>
 {
@@ -158,16 +162,50 @@ ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.49; ctl.minDistance = 
 ctl.target.set(0, 3, 0);
 const srgb = hex => new THREE.Color(hex).convertSRGBToLinear();
 
-// arena lighting: soft sky fill, one shadow-casting key from the roof, two weak fills, and an
-// image-based environment so the cloth, shoes and glass pick up soft reflections
-S.add(new THREE.HemisphereLight(0xf4f6ff, 0x4a3a28, 0.55));
-const sun = new THREE.DirectionalLight(0xfff4e6, 1.25);
-sun.position.set(-18, 90, 30); sun.castShadow = true;
+// Arena lighting, as on a broadcast: banks of lights over the court make it the brightest thing in
+// the building, the stands sit in the spill. One shadow-casting key from the roof, a warm bounce
+// from the varnished floor (hemisphere ground colour), weak fills, and an image-based environment
+// of the arena itself (dark bowl, light banks overhead, lit floor below) for reflections.
+S.add(new THREE.HemisphereLight(0xfff6ea, 0x8a5a32, 0.32));
+const sun = new THREE.DirectionalLight(0xfff2e0, 1.45);
+sun.position.set(-12, 90, 22); sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
 Object.assign(sun.shadow.camera, {left:-55, right:55, top:34, bottom:-34, near:20, far:160});
 S.add(sun);
-for (const [x, z] of [[40, -40], [-40, 40]]) { const f = new THREE.DirectionalLight(0xe8eeff, 0.35); f.position.set(x, 50, z); S.add(f); }
-try { S.environment = new THREE.PMREMGenerator(R).fromScene(new THREE.RoomEnvironment(), 0.04).texture; } catch (e) {}
+for (const [x, z, k] of [[40, -40, 0.3], [-40, 40, 0.3], [0, 30, 0.22]]) { const f = new THREE.DirectionalLight(0xe8eeff, k); f.position.set(x, 50, z); S.add(f); }
+function arenaEnvironment(spotK) {
+  const e = new THREE.Scene(), bm = (c, k = 1) => new THREE.MeshBasicMaterial({color: new THREE.Color(c).convertSRGBToLinear().multiplyScalar(k), side: THREE.BackSide});
+  const box = (w, h, d, m, x, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); e.add(o); };
+  box(420, 200, 320, bm('#07090d'), 0, 60, 0);                                // the bowl, dark
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(94, 50), new THREE.MeshBasicMaterial({color: new THREE.Color('#d8a068').convertSRGBToLinear().multiplyScalar(0.55)}));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -6; e.add(floor);       // the lit court below
+  const ring = new THREE.Mesh(new THREE.PlaneGeometry(240, 160), new THREE.MeshBasicMaterial({color: new THREE.Color('#1b2233').convertSRGBToLinear().multiplyScalar(0.5)}));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = -7; e.add(ring);         // stands in the spill
+  const lamp = new THREE.MeshBasicMaterial({color: new THREE.Color(1, 0.95, 0.86).multiplyScalar(7), side: THREE.DoubleSide});
+  for (let i = -3; i <= 3; i++) for (const z of [-34, 34]) {                   // light banks on the catwalks
+    const l = new THREE.Mesh(new THREE.PlaneGeometry(9, 2.2), lamp); l.rotation.x = Math.PI / 2; l.position.set(i * 15, 72, z); e.add(l);
+  }
+  for (const x of [-60, 60]) for (let i = -1; i <= 1; i++) {
+    const l = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 9), lamp); l.rotation.x = Math.PI / 2; l.position.set(x, 72, i * 16); e.add(l);
+  }
+  box(24, 16, 24, new THREE.MeshBasicMaterial({color: new THREE.Color('#3a4660').convertSRGBToLinear().multiplyScalar(1.4)}), 0, 46, 0);   // scoreboard
+  // lights around the bowl and the lit ribbon between the tiers: low in the sky, so a TV-height
+  // camera sees them mirrored all over the varnished floor as soft bright patches
+  const spot = new THREE.MeshBasicMaterial({color: new THREE.Color(1, 0.93, 0.8).multiplyScalar(spotK), side: THREE.DoubleSide});
+  for (let k = 0; k < 44; k++) {
+    const a = k / 44 * Math.PI * 2, r = 130 + 10 * Math.sin(k * 2.3), l = new THREE.Mesh(new THREE.PlaneGeometry(5, 3), spot);
+    l.position.set(Math.cos(a) * r * 1.25, 34 + 8 * ((k * 7) % 3), Math.sin(a) * r * 0.85); l.lookAt(0, 0, 0); e.add(l);
+  }
+  const ribbon = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 4, 64, 1, true), new THREE.MeshBasicMaterial({color: new THREE.Color('#3b6fd8').convertSRGBToLinear().multiplyScalar(3), side: THREE.BackSide}));
+  ribbon.scale.set(105, 1, 72); ribbon.position.y = 16; e.add(ribbon);
+  const env = new THREE.PMREMGenerator(R).fromScene(e, 0.0, 0.5, 1000).texture;
+  e.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+  return env;
+}
+// two versions: a dim one lights everything; one with the bowl lights at full strength is only
+// for what is varnished (the floor and apron), where they show up as reflections
+let floorEnv = null;
+try { S.environment = arenaEnvironment(5); floorEnv = arenaEnvironment(40); } catch (e) {}
 
 const P = (x, y) => [x - 47, y - 25];
 // Simple drawn court, shown until the 3D arena (assets/court.glb) has loaded, or if it cannot load.
@@ -284,6 +322,56 @@ const FLOOR_REFLECT = {
 };
 const lowEnd = Math.min(screen.width, screen.height) < 600 || (navigator.hardwareConcurrency || 8) < 4;
 
+// Picture pipeline (desktop, WebGL2): the scene renders in linear HDR into a multisampled half-float
+// target, the brightest highlights (lights, glints on the varnish) bloom a little, and one pass
+// tone-maps (ACES, as before), grades (a touch more contrast and colour, a soft vignette) and encodes
+// to sRGB. Player badges are drawn afterwards, ungraded. Elsewhere the scene renders straight to screen.
+let post = null;
+function makePost() {
+  const rt = new THREE.WebGLMultisampleRenderTarget(4, 4, {type: THREE.HalfFloatType, format: THREE.RGBAFormat});
+  rt.samples = R.getPixelRatio() > 1.5 ? 2 : 4;
+  const bloom = new THREE.UnrealBloomPass(new THREE.Vector2(256, 256), 0.2, 0.5, 1.1);
+  const grade = new THREE.ShaderMaterial({
+    uniforms: {tDiffuse: {value: rt.texture}, exposure: {value: 1.05}},
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float exposure; varying vec2 vUv;
+      vec3 RRTAndODTFit(vec3 v) { vec3 a = v * (v + 0.0245786) - 0.000090537; vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081; return a / b; }
+      vec3 aces(vec3 c) {   // three.js r128 ACESFilmicToneMapping
+        const mat3 I = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
+        const mat3 O = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
+        return clamp(O * RRTAndODTFit(I * (c * exposure / 0.6)), 0.0, 1.0);
+      }
+      vec3 toSRGB(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+      void main() {
+        vec3 c = aces(texture2D(tDiffuse, vUv).rgb);
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c = mix(vec3(l), c, 1.08);
+        c = clamp((c - 0.18) * 1.06 + 0.18, 0.0, 1.0);
+        vec2 q = vUv - 0.5; c *= 1.0 - 0.3 * dot(q, q);
+        gl_FragColor = vec4(toSRGB(c), 1.0);
+      }`,
+    depthTest: false, depthWrite: false
+  });
+  const quad = new THREE.FullScreenQuad(grade);
+  R.toneMapping = THREE.NoToneMapping;
+  return {rt, bloom, quad, resize(w, h) { const pr = R.getPixelRatio(); rt.setSize(Math.round(w * pr), Math.round(h * pr)); bloom.setSize(Math.round(w * pr), Math.round(h * pr)); }};
+}
+try { if (!lowEnd && R.capabilities.isWebGL2 && R.extensions.get('EXT_color_buffer_float') && THREE.UnrealBloomPass && THREE.FullScreenQuad) post = makePost(); } catch (e) { post = null; R.toneMapping = THREE.ACESFilmicToneMapping; }
+R.info.autoReset = false;
+function present() {
+  R.info.reset();
+  if (post) {
+    R.setRenderTarget(post.rt); R.render(S, C);
+    post.bloom.render(R, null, post.rt, 0, false);
+    R.setRenderTarget(null); post.quad.render(R);
+  } else R.render(S, C);
+  // badges (layer 2) on top: no shadows, background or reflections, just the sprites
+  const ac = R.autoClear, bg = S.background, su = R.shadowMap.autoUpdate;
+  R.autoClear = false; S.background = null; R.shadowMap.autoUpdate = false;
+  C.layers.set(2); R.render(S, C); C.layers.set(0); C.layers.enable(1);
+  R.autoClear = ac; S.background = bg; R.shadowMap.autoUpdate = su;
+}
+
 function buildPlayers() {
   const legacyBody = new THREE.CylinderGeometry(0.95, 0.8, 5.4, 20), legacyHead = new THREE.SphereGeometry(0.55, 16, 12);
   roster.forEach((p, i) => {
@@ -303,7 +391,7 @@ function buildPlayers() {
       const b = new THREE.Mesh(legacyBody, mat); b.position.y = 2.7; b.castShadow = true; g.add(b);
       const h = new THREE.Mesh(legacyHead, new THREE.MeshLambertMaterial({color: srgb('#2b2f38')})); h.position.y = 5.95; h.castShadow = true; g.add(h);
     }
-    const s = numSprite(p.jersey, T); s.position.y = kit ? 8.3 : 8.1; s.layers.set(1); g.add(s);   // layer 1: not mirrored in the floor
+    const s = numSprite(p.jersey, T); s.position.y = kit ? 8.3 : 8.1; s.layers.set(2); g.add(s);   // layer 2: drawn last, over the graded picture
     const r = new THREE.Mesh(ringGeo, ringMat); r.rotation.x = -Math.PI/2; r.position.y = 0.05; r.visible = false; r.layers.set(1); g.add(r);
     g.visible = false; g.userData.ring = r; S.add(g); pm[i] = g;
   });
@@ -408,13 +496,37 @@ function setupKit(k) {
     S.add(refl); kit.reflector = refl;
   }
   setupBoards();
+  // The floor is varnished maple: a clear coat over the wood catches the light banks overhead.
+  kit.court.traverse(o => {
+    if (!o.isMesh || o.material.name !== 'Floor') return;
+    const m = o.material;
+    o.material = new THREE.MeshPhysicalMaterial({name: 'Floor', map: m.map, color: new THREE.Color(0.7, 0.56, 0.42), roughness: 0.5, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.12, envMap: floorEnv, envMapIntensity: 1});
+  });
+  kit.court.traverse(o => { if (o.isMesh && o.material.name === 'Apron') Object.assign(o.material, {envMap: floorEnv, envMapIntensity: 0.2, roughness: 0.4}); });
   // Arena lighting falls on the court: the crowd sits dimmer and a little less saturated than the
   // floor, the upper deck more so, as on a broadcast, so the play stands out.
   kit.court.traverse(o => {
-    const k = o.isMesh && {StandsLower: 0.62, StandsUpper: 0.5}[o.name];
+    const k = o.isMesh && {StandsLower: 0.9, StandsUpper: 0.8}[o.name];
     if (!k) return;
     o.material = o.material.clone(); o.material.color.setScalar(k);
     o.material.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n\tdiffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114))), diffuseColor.rgb, 0.72);'); };
+  });
+  // The lights are aimed at the court: everything off the floor falls off into the spill with
+  // distance from the court's edge and with height up the stands.
+  const pool = sh => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vPoolW;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPoolW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vPoolW;')
+      .replace('#include <tonemapping_fragment>', `float poolD = length(max(abs(vPoolW.xz) - vec2(50.0, 28.0), 0.0));
+        gl_FragColor.rgb *= mix(1.0, 0.2, smoothstep(3.0, 40.0, poolD)) * mix(1.0, 0.55, smoothstep(8.0, 55.0, vPoolW.y));
+        #include <tonemapping_fragment>`);
+  };
+  kit.court.traverse(o => {
+    if (!o.isMesh || !o.material || o.material.userData.pool || /^(Floor|Glass|Net|Rim|LED|Screen|ShotClockDisplay|ArenaLights)$/.test(o.material.name) || o.material.isMeshBasicMaterial) return;
+    o.material.userData.pool = true;
+    const prev = o.material.onBeforeCompile;
+    o.material.onBeforeCompile = (sh, r) => { if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev(sh, r); pool(sh); };
+    o.material.customProgramCacheKey = () => 'pool|' + (prev ? prev.toString() : '');
   });
   // each net hangs from a pivot at its rim's centre, so it can stretch and sway from there
   kit.nets = [['Net_L', -1], ['Net_R', 1]].map(([n, sx]) => {
@@ -891,14 +1003,14 @@ const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color: srgb(
 // in frame (see trackPlay). Its distance keeps about 64 ft of court across the view.
 function broadcastPose(fx = 0, fz = 0) {
   const hHalf = Math.atan(Math.tan(THREE.MathUtils.degToRad(C.fov / 2)) * C.aspect);
-  const d = Math.max(64, Math.min(115, 34 / Math.tan(hHalf))), el = THREE.MathUtils.degToRad(29);
+  const d = Math.max(64, Math.min(140, 34 / Math.tan(hHalf))), el = THREE.MathUtils.degToRad(23);
   return {p: [fx * 0.55, 3 + d * Math.sin(el), fz + 4 + d * Math.cos(el)], t: [fx, 3, fz + 4]};
 }
 // the follow camera: from the near sideline, a little above the play, far enough back to show the
 // players around the ball (further on narrow screens, which see less of the court sideways)
 function followPose(f) {
   const hHalf = Math.atan(Math.tan(THREE.MathUtils.degToRad(C.fov / 2)) * C.aspect);
-  const d = Math.max(56, Math.min(95, 34 / Math.tan(hHalf))), el = THREE.MathUtils.degToRad(30);
+  const d = Math.max(56, Math.min(120, 34 / Math.tan(hHalf))), el = THREE.MathUtils.degToRad(25);
   return {p: [f.x, f.y + d * Math.sin(el), f.z + d * Math.cos(el)], t: [f.x, f.y, f.z]};
 }
 // what it looks at: the ball, held at chest height while dribbled so the view doesn't bob, rising
@@ -962,7 +1074,13 @@ function flyTo(p, tg) {
 }
 document.querySelectorAll('[data-cam]').forEach(b => b.onclick = () => setCam(b.dataset.cam));
 
-function size() { const w = view.clientWidth, h = view.clientHeight; R.setSize(w, h, false); C.aspect = w/h; C.updateProjectionMatrix(); }
+// a TV camera uses a long lens (flatter perspective, players the same size across the floor); a
+// phone held upright keeps a wider one so the court still fits across the screen
+function size() {
+  const w = view.clientWidth, h = view.clientHeight; R.setSize(w, h, false);
+  C.aspect = w/h; C.fov = C.aspect >= 1 ? 30 : 40; C.updateProjectionMatrix();
+  if (post) post.resize(w, h);
+}
 const ro = new ResizeObserver(size); ro.observe(view); size();
 { const b = followPose(new THREE.Vector3(0, 3, 0)); C.position.set(...b.p); ctl.target.set(...b.t); }
 
@@ -1133,7 +1251,7 @@ function render(now, dt, draw = true) {
     follow(dt, ballFocus(), jump, 3.5);
   }
   ctl.update();
-  R.render(S, C);
+  present();
 
   drawBoards(i);
   $('qt').textContent = qA[i] > 4 ? 'OT' : qA[i];
@@ -1194,7 +1312,7 @@ let prev = performance.now();
 function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min(0.1, (now - prev)/1000); prev = now;
-  if (!N) { ctl.update(); R.render(S, C); return; }
+  if (!N) { ctl.update(); present(); return; }
   if (playing) { t += dt * FPS * speed; if (t >= N - 1) { t = N - 1; setPlay(false); } }
   render(now, dt);
 }
@@ -1246,7 +1364,7 @@ async function getBytes(url) {
     $('load').remove();
     cv.setAttribute('aria-label', `3D court replaying ${meta.visitor.name} at ${meta.home.name}, ${N} tracking frames`);
     // test hooks: step(dt) advances the game without drawing, for measuring the animation
-    window.REPLAY = {kit, R, setCam, get swishes() { return swishes; }, get t() { return t; }, set t(v) { t = v; }, setPlay, get events() { return events; }, get N() { return N; }, S, C, ctl, ST, pm,
+    window.REPLAY = {kit, R, setCam, renderFrame: present, get post() { return post; }, followPose, broadcastPose, get swishes() { return swishes; }, get t() { return t; }, set t(v) { t = v; }, setPlay, get events() { return events; }, get N() { return N; }, S, C, ctl, ST, pm,
       get ball() { return ballM; }, get ballSrc() { return ballSrc; }, set INERT(v) { INERT = v; }, dataBall: lastDataBall, get data() { return {ball, pxy, pid, gcA, qA}; }, get H() { return H; }, get bw() { return bw; }, roster, meta,
       step(dt) { playing = true; t = Math.min(N - 1, t + dt * FPS); render(performance.now(), dt, false); }};
     const h = window.claude?.hot;

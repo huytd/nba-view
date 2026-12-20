@@ -91,11 +91,12 @@ runs `atob`, then `DecompressionStream('gzip')`. Size is 3.4 MB gzipped, 4.6 MB 
   stanchions. Players are a cylinder plus a sphere head plus a jersey-number sprite. The ball is a
   sphere with a 30-frame trail line, and a directional light casts shadows.
 - Cameras: OrbitControls, with presets that fly over 900 ms (broadcast, overhead, baseline) and
-  follow modes (ball, or a player clicked in the lineup list). Follow mode moves the target and the
-  camera by the same smoothed delta.
+  a follow-ball mode (the default). Follow mode moves the target and the camera by the same smoothed
+  delta. On a portrait screen the cameras look down more steeply, so the extra height shows court.
 - Ball handler: the nearest player within 3.5 ft while the ball is below 8.5 ft.
 - Timeline: hidden range input under a custom track, with shot ticks in the shooter's team color and
-  quarter marks. The shot list jumps to 2 s before release and plays.
+  quarter marks. (The lineup and shot-list cards under the player were removed to give the court
+  the whole screen on phones.)
 - Keys: Space plays or pauses; Left and Right step 5 s.
 - Fonts come from Google Fonts (Barlow, Barlow Condensed). three.js and OrbitControls come from
   jsdelivr, pinned to 0.128.0.

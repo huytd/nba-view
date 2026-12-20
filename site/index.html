@@ -174,6 +174,7 @@ R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
 const S = new THREE.Scene();
 S.background = new THREE.Color(0x06080d);
 const C = new THREE.PerspectiveCamera(40, 1, 0.5, 900);
+C.layers.enable(1);   // layer 1: seen by the camera, skipped by the floor reflection (crowd, badges, trail)
 const ctl = new THREE.OrbitControls(C, cv);
 ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.49; ctl.minDistance = 6; ctl.maxDistance = 120;
 ctl.target.set(0, 3, 0);
@@ -324,10 +325,84 @@ function buildPlayers() {
       const b = new THREE.Mesh(legacyBody, mat); b.position.y = 2.7; b.castShadow = true; g.add(b);
       const h = new THREE.Mesh(legacyHead, new THREE.MeshLambertMaterial({color: srgb('#2b2f38')})); h.position.y = 5.95; h.castShadow = true; g.add(h);
     }
-    const s = numSprite(p.jersey, T); s.position.y = kit ? 8.3 : 8.1; g.add(s);
-    const r = new THREE.Mesh(ringGeo, ringMat); r.rotation.x = -Math.PI/2; r.position.y = 0.05; r.visible = false; g.add(r);
+    const s = numSprite(p.jersey, T); s.position.y = kit ? 8.3 : 8.1; s.layers.set(1); g.add(s);   // layer 1: not mirrored in the floor
+    const r = new THREE.Mesh(ringGeo, ringMat); r.rotation.x = -Math.PI/2; r.position.y = 0.05; r.visible = false; r.layers.set(1); g.add(r);
     g.visible = false; g.userData.ring = r; S.add(g); pm[i] = g;
   });
+}
+
+// Arena displays (shot clocks over both baskets, the four screens of the hanging scoreboard) show
+// the game clock and shot clock of the frame on screen. Canvases are redrawn only when the shown
+// text changes (once a second, ten times a second in a final minute or under five on the shot clock).
+let boards = null;
+const clockText = ds => ds < 600 ? (ds / 10).toFixed(1) : fmt(ds);
+const shotText = v => v === 65535 ? '' : v < 50 ? (v / 10).toFixed(1) : String(Math.floor(v / 10));
+function setupBoards() {
+  const meshes = re => { const m = []; kit.court.traverse(o => { if (o.isMesh && re.test(o.name)) m.push(o); }); return m; };
+  const mk = (w, h, ms) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const tx = new THREE.CanvasTexture(c); tx.encoding = THREE.sRGBEncoding; tx.flipY = false; tx.anisotropy = 4;
+    for (const o of ms) {
+      readable(o, fromCourt);
+      // a screen gives off its own light: unlit, no reflections or tone-mapping washing it out
+      o.material = new THREE.MeshBasicMaterial({map: tx, color: 0xebebeb, toneMapped: false, side: o.material.side});
+    }
+    return {g: c.getContext('2d'), txs: [tx], key: null, w, h};
+  };
+  // Some faces of the arena's displays are UV-mapped mirror-wise for the side they are seen from.
+  // Per quad, flip u where it would run right-to-left for its viewer: someone on the court for the
+  // shot clocks, someone in front of the face for the scoreboard screens.
+  const up = new THREE.Vector3(0, 1, 0), fwd = new THREE.Vector3(), right = new THREE.Vector3(), d = new THREE.Vector3();
+  let fromCourt = false;
+  const readable = (o, court) => {
+    const g = o.geometry = o.geometry.clone(), P = g.attributes.position, U = g.attributes.uv, Nn = g.attributes.normal;
+    const wp = k => new THREE.Vector3(P.getX(k), P.getY(k), P.getZ(k)).applyMatrix4(o.matrixWorld);
+    for (let q = 0; q + 3 < P.count; q += 4) {
+      let a = -1, b = -1;
+      for (let m = q; m < q + 4 && a < 0; m++) for (let n = q; n < q + 4; n++)
+        if (Math.abs(U.getY(m) - U.getY(n)) < 1e-4 && U.getX(n) - U.getX(m) > 0.5) { a = m; b = n; break; }
+      if (a < 0) continue;
+      if (court) fwd.copy(wp(q)).setY(0).normalize();
+      else fwd.set(Nn.getX(q), Nn.getY(q), Nn.getZ(q)).transformDirection(o.matrixWorld).negate();
+      right.crossVectors(fwd, up);
+      d.subVectors(wp(b), wp(a));
+      if (d.dot(right) < 0) for (let m = q; m < q + 4; m++) U.setX(m, 1 - U.getX(m));
+    }
+    U.needsUpdate = true;
+  };
+  kit.court.updateMatrixWorld(true);
+  fromCourt = true; const shot = mk(256, 128, meshes(/^ShotClockDisplay/));
+  fromCourt = false; boards = {shot, screen: mk(1024, 576, meshes(/^ScoreboardScreens/))};
+}
+function drawBoards(i) {
+  if (!boards) return;
+  const gc = clockText(gcA[i]), sc = shotText(scA[i]), q = qA[i] > 4 ? 'OT' + (qA[i] - 4 > 1 ? qA[i] - 4 : '') : ['1ST', '2ND', '3RD', '4TH'][qA[i] - 1] + ' QTR';
+  const B = boards.shot;
+  if (B.key !== gc + sc) {
+    B.key = gc + sc; const g = B.g;
+    g.fillStyle = '#070809'; g.fillRect(0, 0, B.w, B.h);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#ffb627'; g.font = '700 34px Barlow, system-ui, sans-serif'; g.fillText(gc, 128, 24);
+    g.fillStyle = '#ff2d1f'; g.font = '800 84px Barlow, system-ui, sans-serif'; g.fillText(sc, 128, 86);
+    B.txs.forEach(x => { x.needsUpdate = true; });
+  }
+  const W = boards.screen, sc1 = scA[i] === 65535 ? '' : String(Math.floor(scA[i] / 10));
+  if (W.key !== q + gc + sc1) {
+    W.key = q + gc + sc1; const g = W.g;
+    const bg = g.createLinearGradient(0, 0, 0, 576); bg.addColorStop(0, '#0b1530'); bg.addColorStop(1, '#050a18');
+    g.fillStyle = bg; g.fillRect(0, 0, 1024, 576);
+    const team = (T, x) => { g.fillStyle = T.c; g.fillRect(x, 0, 330, 150); g.fillStyle = T.c2; g.font = '800 104px Barlow, system-ui, sans-serif'; g.fillText(T.abbr, x + 165, 80); };
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    team(TEAM[1], 0); team(TEAM[0], 694);
+    g.fillStyle = '#e8ecf4'; g.font = '700 62px Barlow, system-ui, sans-serif'; g.fillText(q, 512, 78);
+    g.fillStyle = '#ffffff'; g.font = '800 230px Barlow, system-ui, sans-serif'; g.fillText(gc, 512, 318);
+    g.fillStyle = '#1b2a52'; g.fillRect(0, 456, 1024, 120);
+    g.fillStyle = '#9fb0d6'; g.font = '700 54px Barlow, system-ui, sans-serif'; g.textAlign = 'right'; g.fillText('SHOT CLOCK', 560, 518);
+    g.fillStyle = '#ff3b2a'; g.font = '800 100px Barlow, system-ui, sans-serif'; g.textAlign = 'left'; g.fillText(sc1, 600, 520);
+    // faint LED scanlines
+    g.fillStyle = 'rgba(0,0,0,0.18)'; for (let y = 0; y < 576; y += 4) g.fillRect(0, y, 1024, 1);
+    W.txs.forEach(x => { x.needsUpdate = true; });
+  }
 }
 
 function setupKit(k) {
@@ -338,7 +413,6 @@ function setupKit(k) {
   S.attach(kit.ball); kit.ball.castShadow = true;
   S.add(ballBlob);
   // stands, crowd and roof go on layer 1: the main camera sees them, the floor reflection does not
-  C.layers.enable(1);
   kit.court.traverse(o => { if (/^(Stands|BackWall|Roof|Scoreboard|ArenaLights|DeckFascia|CourtsideFans)/.test(o.name)) o.layers.set(1); });
   if (THREE.Reflector && !lowEnd) {
     const refl = new THREE.Reflector(new THREE.PlaneGeometry(94, 50), {textureWidth: 1024, textureHeight: 512, clipBias: 0.003, shader: FLOOR_REFLECT});
@@ -355,6 +429,7 @@ function setupKit(k) {
     };
     S.add(refl); kit.reflector = refl;
   }
+  setupBoards();
   ballM.visible = false; ballM = kit.ball;
   kit.bounceT = {};
   for (const n of ['dribble']) {
@@ -449,7 +524,11 @@ function analyse() {
     const ft = s.f >= 50 && gcA[s.f] === gcA[s.f - 50] && s.dist > 12 && s.dist < 17;
     const clip = ft ? 'freethrow' : s.dist < 5 ? 'layup' : 'jumpshot';
     const hoop = ball[s.f*3]/100 < 47 ? 0 : 1;
-    add(s.shooter, clip, s.f, 'release', {hoop, prio: 3});
+    // s.f is where the ball first rises past 6.5 ft, still in the hands; it leaves them a few
+    // frames later, when it starts to pull away from the shooter
+    const rel = trueRelease(s), i0 = Math.floor(rel), zRel = (ball[i0*3+2] + ball[Math.min(N - 1, i0 + 1)*3+2]) / 200;
+    s.rel = rel;
+    add(s.shooter, clip, rel, 'release', {hoop, prio: 3, zRel});
     // rebound: the first player to reach the ball after the shot, if he takes it above 6 ft
     for (let g = s.f + 12; g < Math.min(N, s.f + 125); g++) {
       if (!contiguous(s.f, g)) break;
@@ -477,6 +556,16 @@ function analyse() {
     add(A.r, 'pass', A.e - 2, 'release', {to: B.r, prio: 1});
   }
   events.forEach(ev => ev.sort((a, b) => a.start - b.start));
+}
+function trueRelease(s) {
+  let dmin = 1e9;
+  for (let i = s.f; i < Math.min(N, s.f + 15); i++) {
+    const k = slotOf(i, s.shooter); if (k < 0 || !contiguous(s.f, i)) break;
+    const [x, y] = framePos(i, k), d = Math.hypot(ball[i*3]/100 - x, ball[i*3+1]/100 - y);
+    if (i > s.f && d > dmin + 0.45) return i - 0.5;
+    dmin = Math.min(dmin, d);
+  }
+  return Math.min(N - 1, s.f + 4);
 }
 function activeEvent(r, tt) {
   let best = null;
@@ -666,11 +755,76 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
   pl.root.rotation.y = st.yaw;
 }
 
+// Shots. The toy rig's arms are short: its jump shot lets go of the ball at 6.5 ft, while the
+// tracking has real releases near 9 ft. So the shooter jumps a little higher than the clip (up to
+// `lift` ft, peaking at the release) and, over the last 0.4 s before it, both arms reach (two-bone
+// IK) to carry the ball toward where the data has it at the release frame, keeping the clip's grip.
+// Past the arms' reach the ball stays in the hands and joins its tracked flight after the release.
+// t0/t1: clip times of take-off and landing; ball: clip ball height at release (model feet).
+const SHOT = {jumpshot: {t0: 0.5, t1: 0.98, ball: 6.55, lift: 1.3}, layup: {t0: 0.5, t1: 1.3, ball: 6.37, lift: 1.6}, freethrow: {t0: 0, t1: 0, ball: 5.6, lift: 0}};
+const smooth = (a, b, x) => { const u = Math.max(0, Math.min(1, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+const ikV = [0, 1, 2, 3, 4, 5, 6].map(() => new THREE.Vector3()), ikQ = [0, 1, 2].map(() => new THREE.Quaternion());
+function rotateBone(bone, from, to) {
+  const [q, qw, qp] = ikQ;
+  q.setFromUnitVectors(from.normalize(), to.normalize());
+  bone.getWorldQuaternion(qw); bone.parent.getWorldQuaternion(qp);
+  bone.quaternion.copy(qp.invert().multiply(q.multiply(qw)));
+  bone.updateMatrixWorld(true);
+}
+function twoBoneIK(U, F, Hd, T) {
+  const [pU, pF, pH, dir, pole, e] = ikV;
+  U.getWorldPosition(pU); F.getWorldPosition(pF); Hd.getWorldPosition(pH);
+  const a = pU.distanceTo(pF), b = pF.distanceTo(pH);
+  dir.subVectors(T, pU); const d = Math.max(Math.abs(a - b) + 1e-3, Math.min((a + b) * 0.999, dir.length())); dir.normalize();
+  const cosA = (a * a + d * d - b * b) / (2 * a * d), sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  pole.subVectors(pF, pU); pole.addScaledVector(dir, -pole.dot(dir));
+  if (pole.lengthSq() < 1e-8) pole.set(0, -1, 0).addScaledVector(dir, dir.y); pole.normalize();
+  e.copy(pU).addScaledVector(dir, a * cosA).addScaledVector(pole, a * sinA);
+  rotateBone(U, pF.clone().sub(pU), e.sub(pU));
+  F.getWorldPosition(pF); Hd.getWorldPosition(pH);
+  rotateBone(F, pH.clone().sub(pF), pU.addScaledVector(dir, d).sub(pF));
+}
+function shotPose(r, dataBall) {
+  const st = ST[r], pl = st.pl;
+  st.shotBall = null;
+  const ev = activeEvent(r, t), S = ev && SHOT[ev.clip];
+  if (!S || pl.currentName !== ev.clip) { pl.root.position.y = 0; st.ikD = null; return; }
+  const rel = kit.meta.clips[ev.clip].release, tau = (t - ev.start) / FPS, sc = pl.scale;
+  const L = Math.max(0, Math.min(S.lift, ev.zRel - (S.ball + 0.6) * sc));
+  let b = 0;
+  if (tau > S.t0 && tau < S.t1) { const u = (tau - rel) / (tau < rel ? rel - S.t0 : S.t1 - rel); b = 1 - u * u; }
+  pl.root.position.y = L * b;
+  const w = smooth(rel - 0.45, rel - 0.08, tau) * (1 - smooth(rel, rel + 0.2, tau));
+  pl.root.updateMatrixWorld(true);
+  const clipBall = pl.ballBone.getWorldPosition(ikV[6]);
+  const bones = st.armBones ||= ['L', 'R'].map(sd => ['upperarm_', 'forearm_', 'hand_'].map(n => pl.root.getObjectByName(n + sd)));
+  if (tau < rel) {
+    // where the ball should be: drifting from the clip's ball to the tracked one by the release,
+    // but no further than both hands can reach while keeping their grip on it
+    const D = ikV[5].subVectors(dataBall, clipBall).multiplyScalar(smooth(rel - 0.4, rel, tau) * w);
+    let k = 1;
+    for (const [U, F, Hd] of bones) {
+      const pU = U.getWorldPosition(ikV[0]), pF = F.getWorldPosition(ikV[1]), pH = Hd.getWorldPosition(ikV[2]);
+      const R = (pU.distanceTo(pF) + pF.distanceTo(pH)) * 0.97, A = pH.sub(pU);
+      const dd = D.lengthSq(), ad = A.dot(D), c = A.lengthSq() - R * R;
+      if (dd < 1e-8 || dd + 2 * ad + c <= 0) continue;
+      k = Math.min(k, c >= 0 ? 0 : (-ad + Math.sqrt(Math.max(0, ad * ad - dd * c))) / dd);
+    }
+    st.ikD = (st.ikD || new THREE.Vector3()).copy(D).multiplyScalar(w > 1e-3 ? k / w : 0);
+    st.shotBall = (st.shotBall0 ||= new THREE.Vector3()).copy(clipBall).addScaledVector(D, k);
+  }
+  if (w <= 0 || !st.ikD) return;
+  for (const [U, F, Hd] of bones) {
+    const T = Hd.getWorldPosition(new THREE.Vector3()).addScaledVector(st.ikD, w);
+    twoBoneIK(U, F, Hd, T);
+  }
+}
+
 let ballM = new THREE.Mesh(new THREE.SphereGeometry(0.62, 20, 14), new THREE.MeshLambertMaterial({color: srgb('#e0661b'), emissive: srgb('#3a1200')}));
 ballM.castShadow = true; S.add(ballM);
 const TL = 30, trailPos = new Float32Array(TL*3);
 const trailGeo = new THREE.BufferGeometry(); trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
-const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color: srgb('#FF8A3D'), transparent: true, opacity: 0.85, toneMapped: false})); S.add(trail);
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color: srgb('#FF8A3D'), transparent: true, opacity: 0.85, toneMapped: false})); trail.layers.set(1); S.add(trail);
 
 const CAMS = {
   broadcast: {p: [0, 34, 78], t: [0, 2, 0]},
@@ -733,7 +887,7 @@ function render(now, dt, draw = true) {
   pm.forEach((g, r) => { if (!on.has(r)) g.visible = false; g.userData.ring.visible = r === followP; });
 
   if (kit) {
-    for (const r of on) ST[r].pl.update(dtp);
+    for (const r of on) { ST[r].pl.update(dtp); shotPose(r, dataBall); }
     // Where the ball is drawn: in the hands while a clip holds it near where the data has it;
     // beside the dribbling hand at the tracked height while dribbling; otherwise exactly at the
     // tracked position. Changing between these keeps the old position as an offset that fades
@@ -742,7 +896,8 @@ function render(now, dt, draw = true) {
     for (const r of on) { const ev = activeEvent(r, t); if (ev && ev.clip !== 'rebound' && t < ev.at) owner = r; }
     if (owner < 0 && H[i] >= 0 && on.has(H[i])) owner = H[i];
     ballTgt.copy(dataBall);
-    if (owner >= 0) {
+    if (owner >= 0 && ST[owner].shotBall) { ballTgt.copy(ST[owner].shotBall); src = 'hand' + owner; }
+    else if (owner >= 0) {
       const st = ST[owner];
       pm[owner].updateMatrixWorld(true);
       if (st.pl.ballInHand(tmpV) && tmpV.distanceTo(dataBall) < 4.5) {
@@ -787,6 +942,7 @@ function render(now, dt, draw = true) {
   ctl.update();
   R.render(S, C);
 
+  drawBoards(i);
   $('qt').textContent = qA[i] > 4 ? 'OT' : qA[i];
   $('gc').textContent = fmt(gcA[i]);
   $('scv').textContent = fmtSc(scA[i]);
@@ -898,7 +1054,7 @@ async function getBytes(url) {
     cv.setAttribute('aria-label', `3D court replaying ${meta.visitor.name} at ${meta.home.name}, ${N} tracking frames`);
     // test hooks: step(dt) advances the game without drawing, for measuring the animation
     window.REPLAY = {kit, R, get t() { return t; }, set t(v) { t = v; }, setPlay, get events() { return events; }, get N() { return N; }, S, C, ctl, ST, pm,
-      get ball() { return ballM; }, get ballSrc() { return ballSrc; }, dataBall: lastDataBall, get H() { return H; }, get bw() { return bw; }, roster, meta,
+      get ball() { return ballM; }, get ballSrc() { return ballSrc; }, dataBall: lastDataBall, get data() { return {ball, pxy, pid, gcA, qA}; }, get H() { return H; }, get bw() { return bw; }, roster, meta,
       step(dt) { playing = true; t = Math.min(N - 1, t + dt * FPS); render(performance.now(), dt, false); }};
     const h = window.claude?.hot;
     if (h) { h.snapshot?.(() => ({t, speed})); h.ready?.(d => { if (d && typeof d.t === 'number') { t = d.t; speed = d.speed || 1; $('speed').value = String(speed); } }); }

@@ -7,10 +7,29 @@
 //                      > 0.4 ft) while the data ball's does not (< 0.25 ft): artificial jumps
 //   ball_dev_mean      how far (ft) the drawn ball is from the tracked ball
 //   held_gap_*         ft between the held ball's surface and the nearest hand
-//   release_dist_mean  ft from the shooter's fingers to the tracked ball at the release frame
+//   release_dist_mean  ft from the shooter's fingers to the tracked ball at meta's shot frame
+//                      (where the ball first rises past 6.5 ft, usually still in the hands)
+//   release_true_mean  the same at the real release: the frame where the ball starts to pull
+//                      away from the shooter
 window.MEASURE = (segments, secs) => {
   const RP = REPLAY, dt = 1 / 30, byClip = {}, pairs = {}, out = {skate: [], switches: 0, playerSec: 0, pops: 0, jerks: 0, steps: 0, dev: [], gap: [], release: []};
   const cache = {};
+  // the real release, found the same way as the page does (if the page has not done it already)
+  const D = RP.data, NN = RP.N;
+  const slot = (i, r) => { for (let k = 0; k < 10; k++) if (D.pid[i*10+k] === r) return k; return -1; };
+  const relOf = s => {
+    if (s.rel != null) return s.rel;
+    let dmin = 1e9;
+    for (let i = s.f; i < Math.min(NN, s.f + 15); i++) {
+      const k = slot(i, s.shooter); if (k < 0 || D.qA[i] !== D.qA[s.f]) break;
+      const d = Math.hypot(D.ball[i*3]/100 - D.pxy[(i*10+k)*2]/100, D.ball[i*3+1]/100 - D.pxy[(i*10+k)*2+1]/100);
+      if (i > s.f && d > dmin + 0.45) return i - 0.5;
+      dmin = Math.min(dmin, d);
+    }
+    return Math.min(NN - 1, s.f + 4);
+  };
+  const shots = RP.meta.shots.filter(s => s.shooter != null).map(s => ({...s, rel: relOf(s)}));
+  out.relTrue = []; out.relBall = [];
   const bone = (r, n) => (cache[r + n] ||= RP.ST[r].pl.root.getObjectByName(n));
   const v = new THREE.Vector3();
   for (const t0 of segments) {
@@ -57,6 +76,11 @@ window.MEASURE = (segments, secs) => {
         for (const n of ['fingers_L', 'fingers_R']) { bone(s.shooter, n).getWorldPosition(v); m = Math.min(m, v.distanceTo(dp)); }
         out.release.push(m);
       }
+      for (const s of shots) if (s.rel > tPrev && s.rel <= RP.t && RP.pm[s.shooter].visible) {
+        let m = 1e9, mb = 1e9;
+        for (const n of ['fingers_L', 'fingers_R']) { bone(s.shooter, n).getWorldPosition(v); m = Math.min(m, v.distanceTo(dp)); mb = Math.min(mb, v.distanceTo(bp)); }
+        out.relTrue.push(m); out.relBall.push(mb);
+      }
     }
   }
   const q = (a, p) => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[Math.floor(p * (b.length - 1))].toFixed(3); };
@@ -66,5 +90,41 @@ window.MEASURE = (segments, secs) => {
   return {detail: {switches: top, skate_by_clip: clipSk}, steps: out.steps, skate_mean: mean(out.skate), skate_p90: q(out.skate, 0.9), skate_samples: out.skate.length,
     clip_switch_per_player_min: +(out.switches / out.playerSec * 60).toFixed(2),
     ball_pops_per_min: +(out.pops / (out.steps * dt) * 60).toFixed(2), ball_jerks_per_min: +(out.jerks / (out.steps * dt) * 60).toFixed(2), ball_dev_mean: mean(out.dev),
-    held_gap_mean: mean(out.gap), held_gap_p90: q(out.gap, 0.9), release_dist_mean: mean(out.release), release_n: out.release.length};
+    held_gap_mean: mean(out.gap), held_gap_p90: q(out.gap, 0.9), release_dist_mean: mean(out.release), release_n: out.release.length,
+    release_true_mean: mean(out.relTrue), release_true_ball_mean: mean(out.relBall), release_true_n: out.relTrue.length};
+};
+
+// Release accuracy over every detected shot: steps from 1.6 s before each real release to just
+// after it and reports fingers-to-ball distances there (more shots than MEASURE's windows hold).
+window.MEASURE_REL = () => {
+  const RP = REPLAY, dt = 1 / 30, v = new THREE.Vector3(), all = [], allBall = [], byClip = {};
+  const D = RP.data, NN = RP.N;
+  const slot = (i, r) => { for (let k = 0; k < 10; k++) if (D.pid[i*10+k] === r) return k; return -1; };
+  for (const s0 of RP.meta.shots) {
+    if (s0.shooter == null) continue;
+    let rel = s0.rel;
+    if (rel == null) {
+      let dmin = 1e9; rel = Math.min(NN - 1, s0.f + 4);
+      for (let i = s0.f; i < Math.min(NN, s0.f + 15); i++) {
+        const k = slot(i, s0.shooter); if (k < 0 || D.qA[i] !== D.qA[s0.f]) break;
+        const d = Math.hypot(D.ball[i*3]/100 - D.pxy[(i*10+k)*2]/100, D.ball[i*3+1]/100 - D.pxy[(i*10+k)*2+1]/100);
+        if (i > s0.f && d > dmin + 0.45) { rel = i - 0.5; break; }
+        dmin = Math.min(dmin, d);
+      }
+    }
+    RP.t = Math.max(0, rel - 40); RP.step(0);
+    while (RP.t < rel) {
+      const tPrev = RP.t; RP.step(dt);
+      if (rel > tPrev && rel <= RP.t && RP.pm[s0.shooter].visible) {
+        let m = 1e9, mb = 1e9;
+        for (const n of ['fingers_L', 'fingers_R']) { RP.ST[s0.shooter].pl.root.getObjectByName(n).getWorldPosition(v); m = Math.min(m, v.distanceTo(RP.dataBall)); mb = Math.min(mb, v.distanceTo(RP.ball.position)); }
+        all.push(m); allBall.push(mb);
+        const c = RP.ST[s0.shooter].pl.currentName; (byClip[c] ||= []).push(+m.toFixed(2));
+      }
+    }
+  }
+  const mean = a => a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(3) : null;
+  const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(3); };
+  return {rel_all_mean: mean(all), rel_all_median: med(all), rel_all_ball_mean: mean(allBall), rel_all_n: all.length,
+    rel_by_clip: Object.fromEntries(Object.entries(byClip).map(([k, a]) => [k, [mean(a), a.length]]))};
 };

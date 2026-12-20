@@ -44,6 +44,7 @@ async def main(label):
                 return
             segs = await pg.evaluate('REPLAY.meta.shots.filter((s, k) => k % 10 === 0).slice(0, 12).map(s => Math.max(0, s.f - 250))')
             res = await pg.evaluate(f'MEASURE({json.dumps(segs)}, 15)')
+            res.update(await pg.evaluate('MEASURE_REL()'))
             res['label'] = label
             res['errors'] = errs
             print(json.dumps(res))

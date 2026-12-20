@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>3D tracking replay</title>
+<title>CLE @ GSW · 3D replay</title>
 <meta name="claude:search" content="A 3D replay of a full NBA game, Cavaliers at Warriors on Christmas 2015, built from player-tracking data: all ten players and the ball move on a 3D court at 25 frames per second. Play, scrub, change speed, jump to any detected shot attempt, orbit the camera or follow the ball or one player. Like a broadcast virtual replay or a game cast with player movement.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=Barlow:wght@400;500&display=swap" rel="stylesheet">
@@ -19,41 +19,35 @@ button:hover{border-color:#3b4660}button[aria-pressed=true]{background:#2a3247;b
 </style>
 </head>
 <body>
-<style>
-header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:8px 24px;padding:18px clamp(16px,3vw,32px) 12px;max-width:1400px;margin:0 auto}
-header h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;margin:0;font-weight:700}
-header p{margin:4px 0 0;color:var(--mute);font-size:15px;max-width:70ch}
-.teams{display:flex;gap:10px;font:700 22px "Barlow Condensed",sans-serif}
-.tm{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:8px}
-.tm.c{background:var(--cle);color:var(--cle2)}.tm.g{background:var(--gsw);color:var(--gsw2)}
-</style>
-<header>
-  <div>
-    <h1>Every player, every frame: Cavaliers at Warriors</h1>
-    <p>Full-game replay from SportVU optical tracking (Dec 25, 2015). The ball and all ten players, 25 times a second, on a 3D court.</p>
-  </div>
-  <div class="teams"><span class="tm c">CLE</span><span class="tm g">GSW</span></div>
-</header>
 
 <style>
-.stage{position:relative;max-width:1400px;margin:0 auto;padding:0 clamp(0px,3vw,32px)}
-#view{position:relative;height:min(62vh,640px);min-height:340px;border-radius:14px;overflow:hidden;background:#06080d;touch-action:none}
+.stage{position:relative;max-width:1600px;margin:0 auto;padding:clamp(0px,1.5vw,16px) clamp(0px,1.5vw,16px) 0}
+#view{position:relative;height:calc(100svh - 128px);min-height:340px;border-radius:clamp(0px,1.5vw,14px);overflow:hidden;background:#06080d;touch-action:none}
 #view canvas{display:block;width:100%;height:100%}
 .board{position:absolute;top:12px;left:12px;display:flex;gap:2px;font-family:"Barlow Condensed",sans-serif;pointer-events:none}
 .board div{background:rgba(8,10,16,.82);padding:4px 12px;text-align:center}
 .board div:first-child{border-radius:8px 0 0 8px}.board div:last-child{border-radius:0 8px 8px 0}
 .board b{display:block;font-size:26px;line-height:1.1;font-weight:700}.board small{font-size:13px;color:var(--mute)}
 #sc b{color:var(--acc)}
+.board .mu{display:flex;align-items:center;gap:6px;padding:4px 8px;font:700 18px "Barlow Condensed",sans-serif}
+.mu span{padding:2px 8px;border-radius:5px}.mu .c{background:var(--cle);color:var(--cle2)}.mu .g{background:var(--gsw);color:var(--gsw2)}.mu i{font-style:normal;color:var(--mute);font-weight:500}
 .cams{position:absolute;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;max-width:60%}
 .cams button{background:rgba(8,10,16,.82);min-height:36px;padding:0 10px;font-size:14px}
 #handler{position:absolute;left:12px;bottom:12px;background:rgba(8,10,16,.82);border-radius:8px;padding:6px 12px;font-size:15px;pointer-events:none}
+@media (max-width:640px){
+#view{height:min(62svh,135vw)}
+.board{top:8px;left:8px}.board div{padding:2px 8px}.board b{font-size:20px}.board small{font-size:11px}.board .mu{font-size:15px;padding:2px 6px}
+.cams{top:auto;bottom:8px;left:8px;right:8px;max-width:none;flex-wrap:nowrap}
+.cams button{flex:1;min-height:34px;padding:0 4px;font-size:13px}
+#handler{left:8px;bottom:50px;padding:4px 10px;font-size:13px}
+}
 #load{position:absolute;inset:0;display:grid;place-items:center;background:#06080d;color:var(--mute);font-size:16px}
 #load .bar{width:min(320px,70vw);height:6px;background:var(--line);border-radius:3px;margin-top:10px;overflow:hidden}#load i{display:block;height:100%;width:0;background:var(--acc)}
 </style>
 <section class="stage" aria-label="3D replay">
   <div id="view">
     <canvas id="cv" role="img" aria-label="3D court with players and ball"></canvas>
-    <div class="board" aria-live="off"><div><small>Qtr</small><b id="qt">1</b></div><div><small>Clock</small><b id="gc">12:00</b></div><div id="sc"><small>Shot</small><b id="scv">24</b></div></div>
+    <div class="board" aria-live="off"><div class="mu" aria-label="Cavaliers at Warriors, December 25, 2015"><span class="c">CLE</span><i>@</i><span class="g">GSW</span></div><div><small>Qtr</small><b id="qt">1</b></div><div><small>Clock</small><b id="gc">12:00</b></div><div id="sc"><small>Shot</small><b id="scv">24</b></div></div>
     <div class="cams" role="group" aria-label="Camera">
       <button data-cam="broadcast" aria-pressed="true">Broadcast</button>
       <button data-cam="overhead" aria-pressed="false">Overhead</button>
@@ -66,7 +60,7 @@ header p{margin:4px 0 0;color:var(--mute);font-size:15px;max-width:70ch}
 </section>
 
 <style>
-.ctrl{max-width:1400px;margin:0 auto;padding:12px clamp(16px,3vw,32px) 0;display:grid;gap:10px}
+.ctrl{max-width:1600px;margin:0 auto;padding:10px clamp(12px,1.5vw,16px) 0;display:grid;gap:8px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #play{min-width:96px;background:var(--acc);color:#1a0d02;border-color:var(--acc)}
 .tl{position:relative;height:44px}
@@ -98,10 +92,12 @@ header p{margin:4px 0 0;color:var(--mute);font-size:15px;max-width:70ch}
 </section>
 
 <style>
-.below{max-width:1400px;margin:0 auto;padding:20px clamp(16px,3vw,32px) 40px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px}
+.below{max-width:1600px;margin:0 auto;padding:16px clamp(12px,1.5vw,16px) 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
 .card{background:var(--panel);border-radius:14px;padding:16px 18px}
-.card h2{margin:0 0 4px;font-size:24px;font-weight:700;line-height:1.1}
-.card .sub{margin:0 0 10px;color:var(--mute);font-size:14px}
+.card h2{margin:0 0 10px;font-size:22px;font-weight:700;line-height:1.1}
+.cnt{color:var(--mute);font-weight:500}
+.credit{max-width:1600px;margin:0 auto;padding:12px clamp(12px,1.5vw,16px) 24px;color:var(--mute);font-size:13px}
+.credit a{color:var(--mute)}
 .lu{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:4px}
 .lu button{width:100%;display:flex;align-items:center;gap:10px;text-align:left;background:transparent;border-color:transparent;padding:0 8px}
 .lu button[aria-pressed=true]{border-color:var(--acc);background:#1d2333}
@@ -111,31 +107,18 @@ header p{margin:4px 0 0;color:var(--mute);font-size:15px;max-width:70ch}
 #shots button{width:100%;display:grid;grid-template-columns:3.2em 3.6em 1fr auto;gap:8px;text-align:left;background:transparent;border-color:transparent;min-height:40px;font-size:15px}
 #shots button:hover{background:#1d2333}#shots .now{background:#262e42}
 #shots .d{color:var(--mute)}
-.note{color:var(--mute);font-size:14px;margin:8px 0 0}
-.note a{color:var(--ink)}
 </style>
 <section class="below">
   <div class="card">
     <h2>On the floor</h2>
-    <p class="sub">Click a player to ride the camera with them.</p>
     <div id="lineups"></div>
   </div>
   <div class="card">
-    <h2>Shot attempts</h2>
-    <p class="sub" id="shotsub">Found from the ball's flight: apex above 11 ft, then at the rim. Shooter is the nearest player at release.</p>
+    <h2>Shots <span class="cnt" id="shotn"></span></h2>
     <ul id="shots"></ul>
   </div>
-  <div class="card">
-    <h2>Live feed vs. tracking</h2>
-    <p class="sub">What changes between a game cast and this replay.</p>
-    <div id="cmp"></div>
-    <p class="note">Tracking data: 2015–16 SportVU logs from the public <a href="https://github.com/linouk23/NBA-Player-Movements">NBA-Player-Movements</a> repository. The file has no play-by-play text, so the score isn't shown and shot makes aren't marked.</p>
-  </div>
 </section>
-<style>
-.cr{display:grid;grid-template-columns:7.5em 1fr;gap:4px 12px;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
-.cr b{font-weight:500}.cr span{color:var(--mute)}
-</style>
+<p class="credit">Data: SportVU tracking, via <a href="https://github.com/linouk23/NBA-Player-Movements">NBA-Player-Movements</a></p>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -152,14 +135,6 @@ const TEAM = [{c:'#1D428A',c2:'#FFC72C',abbr:'GSW'},{c:'#860038',c2:'#FDBB30',ab
 const HOOPS = [[5.25,25],[88.75,25]];
 const FPS = 25;
 
-$('cmp').innerHTML = [
-  ['Source','ESPN / NBA play-by-play','Optical tracking (SportVU, now Hawk-Eye)'],
-  ['Rate','One row per event','25 frames a second'],
-  ['Ball','Shot spot (x, y) only','x, y and height, every frame'],
-  ['Players','Who took the shot','All ten positions, every frame'],
-  ['Access','Public, seconds behind live','Teams and partners live; public only historically']
-].map(r => `<div class="cr"><b>${r[0]}</b><div>${r[1]}<br><span>${r[2]}</span></div></div>`).join('') +
- '<p class="note">Top line in each row: the public game cast. Grey line: tracking data, which is what drives this page.</p>';
 
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let N=0, ball, pxy, gcA, scA, pid, qA, meta, roster;
@@ -1234,7 +1209,7 @@ async function getBytes(url) {
     $('shots').innerHTML = meta.shots.map(s => { const p = roster[s.shooter];
       const who = p ? `<span><span class="jn" style="width:24px;height:24px;font-size:13px;background:${TEAM[p.team].c};color:${TEAM[p.team].c2}">${esc(p.jersey)}</span> ${esc(p.first[0])}. ${esc(p.last)}</span>` : '<span class="d">Unclear</span>';
       return `<li><button data-f="${s.f}"><span class="d">Q${s.q}</span><span class="num">${fmt(s.clock)}</span>${who}<span class="d">${Math.round(s.dist)} ft</span></button></li>`; }).join('');
-    $('shotsub').textContent = `${meta.shots.length} found from the ball's flight (apex above 11 ft, then at the rim). Shooter is the nearest player at release. Click one to watch it.`;
+    $('shotn').textContent = meta.shots.length;
     addEventListener('claude:export', e => e.detail.setRows('#shots', meta.shots.map(s => ({Quarter: 'Q' + s.q, Clock: fmt(s.clock), Shooter: roster[s.shooter] ? roster[s.shooter].first + ' ' + roster[s.shooter].last : 'Unclear', Distance: Math.round(s.dist) + ' ft'}))));
     t = Math.max(0, (meta.shots[0]?.f ?? 0) - 160);
     $('load').remove();

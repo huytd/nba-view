@@ -500,9 +500,10 @@ function setupKit(k) {
   kit.court.traverse(o => {
     if (!o.isMesh || o.material.name !== 'Floor') return;
     const m = o.material;
-    o.material = new THREE.MeshPhysicalMaterial({name: 'Floor', map: m.map, color: new THREE.Color(0.7, 0.56, 0.42), roughness: 0.5, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.12, envMap: floorEnv, envMapIntensity: 1});
+    o.material = new THREE.MeshPhysicalMaterial({name: 'Floor', map: m.map, color: new THREE.Color(0.72, 0.68, 0.64), roughness: 0.5, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.12, envMap: floorEnv, envMapIntensity: 1});
   });
-  kit.court.traverse(o => { if (o.isMesh && o.material.name === 'Apron') Object.assign(o.material, {envMap: floorEnv, envMapIntensity: 0.2, roughness: 0.4}); });
+  // the apron is painted like the keys: the same tint as the floor, so its blue matches theirs
+  kit.court.traverse(o => { if (o.isMesh && o.material.name === 'Apron') { Object.assign(o.material, {envMap: floorEnv, envMapIntensity: 0.2, roughness: 0.4}); o.material.color.setRGB(0.72, 0.68, 0.64); } });
   // Arena lighting falls on the court: the crowd sits dimmer and a little less saturated than the
   // floor, the upper deck more so, as on a broadcast, so the play stands out.
   kit.court.traverse(o => {

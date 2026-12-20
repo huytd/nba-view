@@ -17,6 +17,18 @@ def font(sz):
     return ImageFont.truetype(FONT_B, sz)
 
 
+FONT_X = '/usr/share/fonts/opentype/inter/InterDisplay-BlackItalic.otf'
+
+
+def font_x(sz):
+    """Heavy italic display face for court wordmarks (falls back to DejaVu Bold)."""
+    return ImageFont.truetype(FONT_X if os.path.exists(FONT_X) else FONT_B, sz)
+
+
+GOLD = (253, 192, 45)
+ROYAL = (27, 66, 146)
+
+
 # ---------------------------------------------------------------------------
 def jersey(out, base='#ff7f32', text='#3d8fe6', outline='#ffffff', word='', name='PLAYER', num='00', S=1024):
     """Layout (matches the UVs in build_player.py):
@@ -69,46 +81,58 @@ def skin(out, S=1024):
 
 
 def wood(out, W=4096, Hh=2048):
-    """Maple floor for the 94 x 50 ft playing surface. Boards run along the length (u)."""
+    """Varnished maple for the 94 x 50 ft playing surface. Boards (2.25 in) run along the length
+    (u), in random lengths with staggered end joints; each board has its own honey-to-amber tone,
+    long grain streaks and the odd mineral fleck, as a real hardwood court."""
     board = 2.25 / 12 / 50 * Hh                 # board width in px (2.25 in)
     rows = int(math.ceil(Hh / board)) + 1
     img = np.zeros((Hh, W, 3), np.float32)
-    base = np.array([0.86, 0.66, 0.43])
+    light, amber = np.array([0.82, 0.57, 0.32]), np.array([0.73, 0.47, 0.24])
     yy = np.arange(Hh)
     row_of = (yy / board).astype(int)
-    # per-row grain noise
-    xs = np.arange(W)
+    xs = np.arange(W, dtype=np.float32)
     for r in range(rows):
-        sel = row_of == r
-        if not sel.any():
+        sel = np.nonzero(row_of == r)[0]
+        if not len(sel):
             continue
-        # boards: random lengths 2-7 ft
         x = -rng.uniform(0, 300)
-        segs = []
+        line = np.zeros((W, 3), np.float32)
         while x < W:
             L = rng.uniform(2, 7) / 94 * W
-            segs.append((x, x + L))
+            a, b = x, x + L
             x += L
-        line = np.zeros((W, 3), np.float32)
-        for a, b in segs:
-            tone = base * rng.uniform(0.94, 1.05) + rng.normal(0, 0.008, 3)
             i0, i1 = max(0, int(a)), min(W, int(b))
             if i1 <= i0:
                 continue
-            grain = 1 + 0.035 * np.sin(xs[i0:i1] * rng.uniform(0.02, 0.06) + rng.uniform(0, 6)) \
-                + 0.02 * np.sin(xs[i0:i1] * rng.uniform(0.15, 0.3))
-            line[i0:i1] = tone * grain[:, None]
+            k = rng.uniform() ** 1.6
+            tone = light * (1 - k) + amber * k
+            if rng.uniform() < 0.04:
+                tone = tone * 0.94                   # the occasional darker board
+            tone = tone + rng.normal(0, 0.01, 3)
+            u = xs[i0:i1]
+            grain = (1 + 0.03 * np.sin(u * rng.uniform(0.012, 0.03) + rng.uniform(0, 6))
+                     + 0.015 * np.sin(u * rng.uniform(0.08, 0.16) + rng.uniform(0, 6))
+                     + 0.008 * np.sin(u * rng.uniform(0.5, 0.9)))
+            seg = tone[None, :] * grain[:, None]
+            # mineral flecks: short dark streaks along the grain
+            for _ in range(rng.poisson((i1 - i0) / 2500)):
+                c0 = rng.integers(i0, i1); c1 = min(i1, c0 + int(rng.uniform(4, 12)))
+                seg[c0 - i0:c1 - i0] *= rng.uniform(0.8, 0.9)
+            line[i0:i1] = seg
             if i0 > 0:
-                line[i0] *= 0.78
-        img[sel] = line
-        # board seam (dark line at the top of each row)
+                line[i0] *= 0.8                      # end joint
+        rows_img = np.repeat(line[None], len(sel), 0)
+        # each row of pixels across the board: a slight bevel darkening at both edges
+        t = (sel - r * board) / board
+        rows_img *= (0.94 + 0.06 * np.sin(np.clip(t, 0, 1) * math.pi) ** 0.5)[:, None, None]
+        img[sel] = rows_img
         top = int(r * board)
         if 0 <= top < Hh:
-            img[top] *= 0.82
+            img[top] *= 0.86                         # seam between boards
     img *= (1 + rng.normal(0, 0.012, img.shape)).astype(np.float32)
     im = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8))
-    im = im.filter(ImageFilter.GaussianBlur(0.6))
-    im.save(out, quality=86)
+    im = im.filter(ImageFilter.GaussianBlur(0.5))
+    im.save(out, quality=88)
 
 
 def crowd(out, W=2048, Hh=1024, rows=16):
@@ -190,20 +214,92 @@ def ads(out, W=2048, Hh=128):
     im.save(out, quality=88)
 
 
-def board_logo(out, S=512):
-    """Center-court emblem: generic ball-and-ring mark (no real logos)."""
+def arc_text(im, text, cx, cy, r, fnt, fill, top=True, spread=150):
+    """Letters set along a circle of radius r around (cx, cy), reading left to right, on the top
+    arc (upright) or the bottom arc (also upright, read from below)."""
+    g = ImageDraw.Draw(im)
+    widths = [g.textlength(ch, font=fnt) for ch in text]
+    total = sum(widths)
+    ang = min(spread, math.degrees(total / r) * 1.15)
+    a = -ang / 2
+    for ch, w in zip(text, widths):
+        da = math.degrees(w / r) * ang / max(1e-6, math.degrees(total / r))
+        mid = a + da / 2
+        a += da
+        t = math.radians(mid)
+        x = cx + r * math.sin(t)
+        y = cy - r * math.cos(t) if top else cy + r * math.cos(t)
+        S = int(fnt.size * 1.6)
+        tile = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+        ImageDraw.Draw(tile).text((S / 2, S / 2), ch, font=fnt, fill=fill, anchor='mm')
+        tile = tile.rotate(-mid if top else mid, resample=Image.BICUBIC)
+        im.alpha_composite(tile, (int(x - S / 2), int(y - S / 2)))
+
+
+def board_logo(out, S=1024):
+    """Center-court emblem: a gold ball in a ring with the home team's words around it. A generic
+    mark in the team colours, not any team's or league's logo."""
     im = Image.new('RGBA', (S, S), (0, 0, 0, 0))
     g = ImageDraw.Draw(im)
     c = S / 2
-    g.ellipse([8, 8, S - 8, S - 8], fill=(29, 66, 138, 255))
-    g.ellipse([30, 30, S - 30, S - 30], outline=(255, 199, 44, 255), width=12)
-    r = S * 0.24
-    g.ellipse([c - r, c - r, c + r, c + r], fill=(230, 110, 30, 255), outline=(20, 20, 20, 255), width=6)
-    g.line([c - r, c, c + r, c], fill=(20, 20, 20, 255), width=6)
-    g.line([c, c - r, c, c + r], fill=(20, 20, 20, 255), width=6)
-    g.arc([c - r * 1.6, c - r, c - r * 0.4, c + r], -60, 60, fill=(20, 20, 20, 255), width=6)
-    g.arc([c + r * 0.4, c - r, c + r * 1.6, c + r], 120, 240, fill=(20, 20, 20, 255), width=6)
+    g.ellipse([0, 0, S - 1, S - 1], fill=ROYAL + (255,))
+    for rr, w in ((0.47, 10), (0.33, 8)):
+        R = S * rr
+        g.ellipse([c - R, c - R, c + R, c + R], outline=GOLD + (255,), width=w)
+    arc_text(im, 'GOLDEN STATE', c, c, S * 0.40, font_x(int(S * 0.085)), GOLD + (255,), top=True)
+    arc_text(im, 'WARRIORS', c, c, S * 0.40, font_x(int(S * 0.085)), GOLD + (255,), top=False)
+    for side in (-1, 1):                         # small stars between the words
+        x, y = c + side * S * 0.40, c
+        pts = [(x + S * 0.03 * math.cos(math.radians(90 + k * 36)) * (1 if k % 2 == 0 else 0.45),
+                y - S * 0.03 * math.sin(math.radians(90 + k * 36)) * (1 if k % 2 == 0 else 0.45)) for k in range(10)]
+        g.polygon(pts, fill=GOLD + (255,))
+    r = S * 0.24                                 # the ball: gold, with royal seams
+    g.ellipse([c - r, c - r, c + r, c + r], fill=GOLD + (255,))
+    sw = int(S * 0.016)
+    g.line([c - r, c, c + r, c], fill=ROYAL + (255,), width=sw)
+    g.line([c, c - r, c, c + r], fill=ROYAL + (255,), width=sw)
+    g.arc([c - r * 1.75, c - r * 1.02, c - r * 0.32, c + r * 1.02], -58, 58, fill=ROYAL + (255,), width=sw)
+    g.arc([c + r * 0.32, c - r * 1.02, c + r * 1.75, c + r * 1.02], 122, 238, fill=ROYAL + (255,), width=sw)
     im.save(out)
+
+
+def apron(out, W=2048, Hh=1304, xo=66, yo=42):
+    """Out-of-bounds apron from the court edge (94 x 50) to the stands (2*xo x 2*yo ft):
+    royal blue, a gold pinstripe 2 ft outside the boundary and the home team's words along both
+    baselines, reading from the court. u = (x + xo) / (2 xo), v = (y + yo) / (2 yo)."""
+    SS = 2
+    w, h = W * SS, Hh * SS
+    sx, sy = w / (2 * xo), h / (2 * yo)
+    P = lambda x, y: ((x + xo) * sx, (yo - y) * sy)
+    im = Image.new('RGB', (w, h), ROYAL)
+    g = ImageDraw.Draw(im)
+    lw = 2 / 12
+    for d in (2.0, 2.0 + lw * 1.8):              # double pinstripe
+        a, b = P(-47 - d, 25 + d), P(47 + d, -25 - d)
+        g.rectangle([a[0], a[1], b[0], b[1]], outline=GOLD, width=max(2, int(lw * 0.6 * sx)))
+    # baseline words, each side of the stanchion: letters 2.4 ft tall, just beyond the pinstripe,
+    # rotated to read from the court
+    for s in (-1, 1):
+        for word, y0, y1 in (('GOLDEN STATE', -22.5, -4.2), ('WARRIORS', 4.2, 22.5)):
+            Lft, Hft = y1 - y0, 2.4
+            tw, th = int(Lft * sy), int(Hft * sx * 1.25)
+            tile = Image.new('RGBA', (tw, th), (0, 0, 0, 0))
+            f = font_x(int(Hft * sx))
+            tg = ImageDraw.Draw(tile)
+            sc = min(1.0, tw * 0.96 / tg.textlength(word, font=f))
+            f = font_x(int(Hft * sx * sc))
+            tg.text((tw / 2, th / 2), word, font=f, fill=GOLD + (255,), anchor='mm')
+            # read from the court: the bottom of the letters faces the baseline
+            tile = tile.rotate(-90 if s > 0 else 90, expand=True)
+            if s > 0:
+                cx, cy = P(50.9, (y0 + y1) / 2 * -1)
+            else:
+                cx, cy = P(-50.9, (y0 + y1) / 2)
+            im.paste(tile, (int(cx - tile.width / 2), int(cy - tile.height / 2)), tile)
+    im = im.resize((W, Hh), Image.LANCZOS)
+    arr = np.asarray(im, np.float32) / 255
+    arr *= (1 + rng.normal(0, 0.01, arr.shape[:2]))[..., None]       # a little paint texture
+    Image.fromarray((np.clip(arr, 0, 1) * 255).astype(np.uint8)).save(out, quality=90)
 
 
 def screen(out, W=1024, Hh=576):
@@ -218,7 +314,7 @@ def screen(out, W=1024, Hh=576):
     im.save(out, quality=88)
 
 
-def court_floor(out, W=4096, Hh=2048, key=(29, 66, 138), logo_path=None, wood_path=None):
+def court_floor(out, W=4096, Hh=2048, key=ROYAL, logo_path=None, wood_path=None):
     """Playing surface 94 x 50 ft: maple boards + regulation NBA markings, baked into one map.
     u = (x + 47) / 94, v = (y + 25) / 50 (Blender court coordinates, image top = +y)."""
     SS = 2
@@ -305,12 +401,12 @@ def court_floor(out, W=4096, Hh=2048, key=(29, 66, 138), logo_path=None, wood_pa
     img = woodimg * (1 - paint) + np.clip(kc * (0.85 + 0.15 * lum), 0, 1) * paint
     if logo_path:
         lg = Image.open(logo_path).convert('RGBA')
-        size = int(9.6 * sy / SS)
+        size = int(11.4 * sy / SS)              # inside the 12 ft centre circle
         lg = np.asarray(lg.resize((size, size), Image.LANCZOS), np.float32) / 255
         cx, cy = W // 2 - size // 2, Hh // 2 - size // 2
         a = lg[..., 3:4]
         lines[cy:cy + size, cx:cx + size] *= (1 - a)
-    img = img * (1 - lines) + np.array([0.97, 0.97, 0.95]) * lines
+    img = img * (1 - lines) + np.array(GOLD, np.float32) / 255 * lines
     if logo_path:
         img[cy:cy + size, cx:cx + size] = img[cy:cy + size, cx:cx + size] * (1 - a) + lg[..., :3] * a
     Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8)).save(out, quality=90)
@@ -337,6 +433,7 @@ if __name__ == '__main__':
         basketball(os.path.join(d, 'basketball.jpg'))
         ads(os.path.join(d, 'ads.jpg'))
         board_logo(os.path.join(d, 'logo.png'))
+        apron(os.path.join(d, 'apron.jpg'))
         screen(os.path.join(d, 'screen.jpg'))
         shotclock(os.path.join(d, 'shotclock.png'))
         court_floor(os.path.join(d, 'floor.jpg'), logo_path=os.path.join(d, 'logo.png'),

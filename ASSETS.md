@@ -7,8 +7,9 @@ rebuilt at any time. The replay page (`site/index.html`) uses them; see "In the 
 ## Files
 
 ```
-site/assets/court.glb      arena: floor with NBA markings, hoops + nets, benches, courtside fans,
-                           scorer's table, LED ribbon, two-tier stands, jumbotron  (212k tris, 9.7 MB)
+site/assets/court.glb      arena: maple floor with NBA markings in gold, royal-blue keys and apron
+                           (home wordmarks, centre emblem), hoops + nets, benches, courtside fans,
+                           scorer's table, LED ribbon, two-tier stands, jumbotron  (212k tris, 9.6 MB)
 site/assets/player.glb     one rigged player, 30 bones, 17 baked clips          (67k tris, 3.1 MB)
 site/assets/player.json    clip metadata: duration, loop, native speed, direction, release/catch time
 site/player-kit.js         loader + Player class (team colours, numbers, clip blending, locomotion)
@@ -174,6 +175,9 @@ load, it keeps the drawn court and cylinder markers. What each player does comes
   as a critically damped spring. It spins: backspin in flight (about 2 turns/s on shots), rolling
   on the floor.
 - **Nets** stretch, recoil and sway when the ball drops through a rim in the data (110 times).
+- **Floor.** Varnished maple (a clear coat reflecting the arena lights) with royal-blue keys and
+  apron, gold lines and a generic centre emblem in the home colours; the team words are text, no
+  team or league logos are reproduced.
 - **Arena.** The shot clocks and the four scoreboard screens show the frame's game and shot
   clock. The floor mirrors the players, stanchions and tables (not the crowd or overlays) with a
   Fresnel weight; skipped on small or low-core devices. The crowd is dimmed and slightly

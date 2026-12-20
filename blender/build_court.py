@@ -144,7 +144,8 @@ def floor():
     v = [(-47, -25, 0), (47, -25, 0), (47, 25, 0), (-47, 25, 0),
          (-xo, -yo, 0), (xo, -yo, 0), (xo, yo, 0), (-xo, yo, 0)]
     faces = [(4, 5, 1, 0), (5, 6, 2, 1), (6, 7, 3, 2), (7, 4, 0, 3)]
-    mesh_from('Apron', v, faces, material=mat('Apron', '1b2a4e', 0.32))
+    uvs = [((x + xo) / (2 * xo), (y + yo) / (2 * yo)) for x, y, _ in v]     # see make_textures.apron
+    mesh_from('Apron', v, faces, uvs=uvs, material=mat('Apron', 'ffffff', 0.32, image='apron.jpg'))
     # under-floor ground so nothing shows through gaps
     rbox('ArenaFloor', (0, 0, -0.6), (260, 200, 1.0), material=mat('ArenaFloor', '15171c', 0.9))
 
@@ -153,7 +154,7 @@ def hoop(s):
     """s = +1 for the basket at x = +41.75, -1 for x = -41.75."""
     hx = s * 41.75
     tag = 'R' if s > 0 else 'L'     # by screen side in the default broadcast view
-    pad = mat('Pad', '1d2c55', 0.6)
+    pad = mat('Pad', '1f4496', 0.55)
     steel = mat('Steel', '2b3240', 0.45, 0.6)
     white = mat('BoardLines', 'ffffff', 0.4)
     parts = []
@@ -506,7 +507,7 @@ def preview(d):
 
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    if not os.path.exists(os.path.join(TEX, 'floor.jpg')):
+    if not all(os.path.exists(os.path.join(TEX, f)) for f in ('floor.jpg', 'apron.jpg')):
         import subprocess
         subprocess.check_call(['python3', os.path.join(HERE, 'make_textures.py'), 'court', TEX])
     floor()

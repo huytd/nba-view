@@ -6,7 +6,8 @@
 //   ball_jerks_per_min frames where the drawn ball's velocity changes abruptly (second difference
 //                      > 0.4 ft) while the data ball's does not (< 0.25 ft): artificial jumps
 //   ball_dev_mean      how far (ft) the drawn ball is from the tracked ball
-//   held_gap_*         ft between the held ball's surface and the nearest hand
+//   held_gap_*         ft between the held ball's surface and the nearest hand (_steady: only
+//                      where the tracked handler is the same player 4 frames either side)
 //   release_dist_mean  ft from the shooter's fingers to the tracked ball at meta's shot frame
 //                      (where the ball first rises past 6.5 ft, usually still in the hands)
 //   release_true_mean  the same at the real release: the frame where the ball starts to pull
@@ -65,11 +66,14 @@ window.MEASURE = (segments, secs) => {
       dB = nB; dD = nD;
       out.dev.push(bp.distanceTo(dp));
       prevBall.copy(bp); prevData.copy(dp);
-      const h = RP.H[Math.floor(RP.t)];
+      const fi = Math.floor(RP.t), h = RP.H[fi];
       if (h >= 0 && RP.pm[h].visible && dp.y > 2.5) {
         let m = 1e9;
         for (const n of ['hand_L', 'hand_R', 'fingers_L', 'fingers_R']) { bone(h, n).getWorldPosition(v); m = Math.min(m, v.distanceTo(bp)); }
         out.gap.push(Math.max(0, m - 0.39 - 0.25));
+        // the same where the tracked handler is steady (same player 4 frames either side)
+        let steady = true; for (let k = fi - 4; k <= fi + 4; k++) if (RP.H[k] !== h) { steady = false; break; }
+        if (steady) (out.gapS ||= []).push(Math.max(0, m - 0.39 - 0.25));
       }
       for (const s of RP.meta.shots) if (s.shooter != null && s.f > tPrev && s.f <= RP.t && RP.pm[s.shooter].visible) {
         let m = 1e9;
@@ -90,7 +94,7 @@ window.MEASURE = (segments, secs) => {
   return {detail: {switches: top, skate_by_clip: clipSk}, steps: out.steps, skate_mean: mean(out.skate), skate_p90: q(out.skate, 0.9), skate_samples: out.skate.length,
     clip_switch_per_player_min: +(out.switches / out.playerSec * 60).toFixed(2),
     ball_pops_per_min: +(out.pops / (out.steps * dt) * 60).toFixed(2), ball_jerks_per_min: +(out.jerks / (out.steps * dt) * 60).toFixed(2), ball_dev_mean: mean(out.dev),
-    held_gap_mean: mean(out.gap), held_gap_p90: q(out.gap, 0.9), release_dist_mean: mean(out.release), release_n: out.release.length,
+    held_gap_mean: mean(out.gap), held_gap_p90: q(out.gap, 0.9), held_gap_steady: mean(out.gapS || []), release_dist_mean: mean(out.release), release_n: out.release.length,
     release_true_mean: mean(out.relTrue), release_true_ball_mean: mean(out.relBall), release_true_n: out.relTrue.length};
 };
 

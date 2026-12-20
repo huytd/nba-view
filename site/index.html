@@ -430,6 +430,14 @@ function setupKit(k) {
     S.add(refl); kit.reflector = refl;
   }
   setupBoards();
+  // Arena lighting falls on the court: the crowd sits dimmer and a little less saturated than the
+  // floor, the upper deck more so, as on a broadcast, so the play stands out.
+  kit.court.traverse(o => {
+    const k = o.isMesh && {StandsLower: 0.62, StandsUpper: 0.5}[o.name];
+    if (!k) return;
+    o.material = o.material.clone(); o.material.color.setScalar(k);
+    o.material.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n\tdiffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114))), diffuseColor.rgb, 0.72);'); };
+  });
   // each net hangs from a pivot at its rim's centre, so it can stretch and sway from there
   kit.nets = [['Net_L', -1], ['Net_R', 1]].map(([n, sx]) => {
     const net = kit.court.getObjectByName(n); if (!net) return null;
@@ -897,15 +905,19 @@ let tween = null;
 // where the broadcast camera looks: a critically damped spring toward the ball, pulled 30% of the
 // way toward the players' centre, kept inside the court ends and a little toward the near sideline
 const camF = {x: 0, z: 0, vx: 0, vz: 0, init: false};
-function trackPlay(dt, on) {
+function trackPlay(dt, on, cut) {
   let cx = 0, cz = 0, n = 0;
   for (const r of on) { cx += pm[r].position.x; cz += pm[r].position.z; n++; }
   const b = ballM.position;
   const wx = Math.max(-28, Math.min(28, n ? b.x * 0.7 + cx / n * 0.3 : b.x)), wz = Math.max(-5, Math.min(5, (n ? b.z * 0.5 + cz / n * 0.5 : b.z) * 0.35)) + 4;
-  if (!camF.init) Object.assign(camF, {x: wx, z: wz, vx: 0, vz: 0, init: true});
-  const w = 2.4, h = Math.min(dt, 0.05);
-  camF.vx += (w * w * (wx - camF.x) - 2 * w * camF.vx) * h; camF.x += camF.vx * h;
-  camF.vz += (w * w * (wz - camF.z) - 2 * w * camF.vz) * h; camF.z += camF.vz * h;
+  // a jump in game time (scrub, skip, new shot) cuts straight to the new spot, as TV would
+  if (!camF.init || cut) Object.assign(camF, {x: wx, z: wz, vx: 0, vz: 0, init: true});
+  // exact critically damped step, stable at any frame rate
+  const w = 2.4, e = Math.exp(-w * Math.min(dt, 0.5));
+  for (const [k, kv, want] of [['x', 'vx', wx], ['z', 'vz', wz]]) {
+    const o = camF[k] - want, j = camF[kv] + w * o, h = Math.min(dt, 0.5);
+    camF[k] = want + (o + j * h) * e; camF[kv] = (camF[kv] - w * j * h) * e;
+  }
   if (cam !== 'broadcast' || tween) return;
   // the look-at point follows the play; the camera itself rolls along the sideline at 55% of that,
   // so it pans as well as tracks, like a TV camera on a short dolly. Orbit and zoom stay the viewer's.
@@ -933,6 +945,21 @@ const fmtSc = v => v === 65535 ? '—' : (v/10 < 10 ? (v/10).toFixed(1) : String
 
 let lastLineupKey = '', handler = -1, lastShotIdx = -2, lastT = -1, bw = 0, bwOwner = -1;
 const tmpV = new THREE.Vector3(), lastDataBall = new THREE.Vector3(), ballTgt = new THREE.Vector3(), ballOff = new THREE.Vector3();
+const spin = new THREE.Vector3(), spinT = new THREE.Vector3(), spinQ = new THREE.Quaternion();
+let flightT = 0, flightShot = false;
+let INERT = true, ballCand = null, ballCandT = 0, ballFromEvent = false;
+// where the ball would be drawn from source `name`: 'data', or 'hand'/'dribble'/'shot' + player
+function ballTarget(name, dataBall, out) {
+  if (name === 'data') { out.copy(dataBall); return true; }
+  const m = /^(hand|dribble|shot)(\d+)$/.exec(name), r = +m[2];
+  if (!pm[r].visible || !ST[r]) return false;
+  if (m[1] === 'shot') { if (!ST[r].shotBall) return false; out.copy(ST[r].shotBall); return true; }
+  pm[r].updateMatrixWorld(true);
+  if (!ST[r].pl.ballInHand(out)) return false;
+  if (m[1] === 'dribble') out.y = dataBall.y;
+  return true;
+}
+const ballOffV = new THREE.Vector3(), ballVel = new THREE.Vector3(), dataVel = new THREE.Vector3(), prevData = new THREE.Vector3(), prevBall = new THREE.Vector3();
 let ballSrc = 'data';
 
 function render(now, dt, draw = true) {
@@ -967,31 +994,76 @@ function render(now, dt, draw = true) {
   pm.forEach((g, r) => { if (!on.has(r)) g.visible = false; g.userData.ring.visible = r === followP; });
 
   if (kit) {
-    for (const r of on) { ST[r].pl.update(dtp); shotPose(r, dataBall); footLock(r, dtp, snap || !playing); }
+    for (const r of on) {
+      const st = ST[r], gp = pm[r].position;
+      if (st.prevPos && dtp > 0) (st.vel ||= new THREE.Vector3()).subVectors(gp, st.prevPos).divideScalar(dtp);
+      (st.prevPos ||= new THREE.Vector3()).copy(gp);
+      st.pl.update(dtp); shotPose(r, dataBall); footLock(r, dtp, snap || !playing);
+    }
     // Where the ball is drawn: in the hands while a clip holds it near where the data has it;
     // beside the dribbling hand at the tracked height while dribbling; otherwise exactly at the
-    // tracked position. Changing between these keeps the old position as an offset that fades
-    // out in about a quarter second, so the ball never jumps.
-    let owner = -1, src = 'data';
-    for (const r of on) { const ev = activeEvent(r, t); if (ev && ev.clip !== 'rebound' && t < ev.at) owner = r; }
+    // tracked position. A change between these is inertialized: the drawn ball keeps its position
+    // and velocity, and the difference to the new target dies out as a critically damped spring
+    // (about a quarter second), so the ball neither jumps nor changes speed abruptly.
+    let owner = -1, src = 'data', evOwner = false;
+    for (const r of on) { const ev = activeEvent(r, t); if (ev && ev.clip !== 'rebound' && t < ev.at) { owner = r; evOwner = true; } }
     if (owner < 0 && H[i] >= 0 && on.has(H[i])) owner = H[i];
-    ballTgt.copy(dataBall);
-    if (owner >= 0 && ST[owner].shotBall) { ballTgt.copy(ST[owner].shotBall); src = 'hand' + owner; }
-    else if (owner >= 0) {
+    if (owner >= 0 && ST[owner].shotBall) src = 'shot' + owner;
+    else if (owner >= 0 && ballTarget('hand' + owner, dataBall, tmpV) && tmpV.distanceTo(dataBall) < (ballSrc === 'data' ? 3.5 : 5)) {
       const st = ST[owner];
-      pm[owner].updateMatrixWorld(true);
-      if (st.pl.ballInHand(tmpV) && tmpV.distanceTo(dataBall) < 4.5) {
-        const dribbling = st.pl.currentName === 'dribble' || (st.oName === 'dribble' && st.ow > 15);
-        if (dribbling) { ballTgt.set(tmpV.x, dataBall.y, tmpV.z); src = 'dribble' + owner; }
-        else { ballTgt.copy(tmpV); src = 'hand' + owner; }
-      }
+      src = (st.pl.currentName === 'dribble' || (st.oName === 'dribble' && st.ow > 15) ? 'dribble' : 'hand') + owner;
     }
-    if (snap) ballOff.set(0, 0, 0);
-    else if (src !== ballSrc) ballOff.copy(ballM.position).sub(ballTgt);
+    // A change of where the ball is drawn must hold for 0.1 s first: the tracked handler flickers,
+    // and following every flicker would jerk the ball about. Shot and pass releases go at once.
+    let use = src;
+    const release = ballFromEvent && !evOwner;
+    ballFromEvent = evOwner;
+    if (!snap && !release && src !== ballSrc && !src.startsWith('shot') && !ballSrc.startsWith('shot')) {
+      if (src === ballCand) ballCandT += dtp; else { ballCand = src; ballCandT = 0; }
+      if (ballCandT < 0.1) use = ballSrc;
+    } else ballCand = null;
+    if (!ballTarget(use, dataBall, ballTgt)) { use = src; ballTarget(use, dataBall, ballTgt); }
+    src = use;
+    if (dtp > 0) dataVel.subVectors(dataBall, prevData).divideScalar(dtp);
+    if (snap) { ballOff.set(0, 0, 0); ballOffV.set(0, 0, 0); ballVel.set(0, 0, 0); }
+    else if (src !== ballSrc && dtp > 0) {
+      if (INERT) {
+        ballOff.copy(prevBall).addScaledVector(ballVel, dtp).sub(ballTgt);
+        // the new target's own velocity: the data ball's, or that of the player carrying it
+        const tv = tmpV.copy(dataVel), ow = +src.replace(/\D+/, '');
+        if (src !== 'data' && ST[ow].vel) { tv.x = ST[ow].vel.x; tv.z = ST[ow].vel.z; if (!src.startsWith('dribble')) tv.y = 0; }
+        ballOffV.copy(ballVel).sub(tv);
+      } else { ballOff.copy(prevBall).sub(ballTgt); ballOffV.set(0, 0, 0); }
+    }
+    if (src !== ballSrc && src === 'data') flightShot = ballSrc.startsWith('shot');
     ballSrc = src; bw = src === 'data' ? 0 : 1;
-    ballOff.multiplyScalar(Math.exp(-dtp * 9));
+    if (dtp > 0 && !INERT) ballOff.multiplyScalar(Math.exp(-dtp * 9));
+    else if (dtp > 0) {
+      // exact step of a critically damped spring: o(t) = (o0 + (v0 + w o0) t) e^(-w t)
+      const w = 15, e = Math.exp(-w * dtp), j = tmpV.copy(ballOffV).addScaledVector(ballOff, w);
+      ballOff.addScaledVector(j, dtp).multiplyScalar(e);
+      ballOffV.addScaledVector(j, -w * dtp).multiplyScalar(e);
+    }
     ballM.position.copy(ballTgt).add(ballOff);
     ballM.position.y = Math.max(ballR, ballM.position.y);
+    if (dtp > 0 && !snap) ballVel.subVectors(ballM.position, prevBall).divideScalar(dtp);
+    prevBall.copy(ballM.position); prevData.copy(dataBall);
+    // Spin: in flight the ball keeps backspin (about 2 turns a second on shots, less on passes);
+    // low and moving along the floor it rolls; in the hands it stops turning.
+    if (dtp > 0) {
+      const vh = Math.hypot(ballVel.x, ballVel.z);
+      spinT.set(0, 0, 0);
+      if (src === 'data' && vh > 2) {
+        tmpV.set(ballVel.x / vh, 0, ballVel.z / vh);
+        if (ballM.position.y < ballR + 0.15) spinT.set(tmpV.z, 0, -tmpV.x).multiplyScalar(vh / ballR);     // rolling
+        else if (ballM.position.y > 2) spinT.set(-tmpV.z, 0, tmpV.x).multiplyScalar(Math.PI * 2 * (flightShot ? 2.2 : 1.0));
+      } else if (src.startsWith('dribble') && vh > 2) spinT.set(ballVel.z, 0, -ballVel.x).multiplyScalar(0.5 / ballR);
+      // a ball in flight keeps the spin it left the hand with (picked up over its first 0.25 s)
+      flightT = src === 'data' && ballM.position.y > 2 ? flightT + dtp : 0;
+      if (flightT < 0.25) spin.lerp(spinT, 1 - Math.exp(-dtp * 14));
+      const w = spin.length();
+      if (w > 1e-3) { spinQ.setFromAxisAngle(tmpV.copy(spin).divideScalar(w), w * dtp); ballM.quaternion.premultiply(spinQ); }
+    }
     // contact shadow under the ball: tighter and darker as it nears the floor
     const hgt = ballM.position.y;
     ballBlob.position.set(ballM.position.x, 0.03, ballM.position.z);
@@ -1028,7 +1100,7 @@ function render(now, dt, draw = true) {
     C.position.lerpVectors(tween.from.p, tween.to.p, e); ctl.target.lerpVectors(tween.from.t, tween.to.t, e);
     if (k >= 1) tween = null;
   } else if (cam === 'broadcast') {
-    trackPlay(dt, on);
+    trackPlay(dt, on, jump);
   } else if (cam === 'ball' || followP >= 0) {
     const tgt = followP >= 0 ? pm[followP].position.clone().setY(3) : ballM.position.clone().setY(Math.min(ballM.position.y, 6));
     const d = tgt.clone().sub(ctl.target).multiplyScalar(0.08);
@@ -1149,7 +1221,7 @@ async function getBytes(url) {
     cv.setAttribute('aria-label', `3D court replaying ${meta.visitor.name} at ${meta.home.name}, ${N} tracking frames`);
     // test hooks: step(dt) advances the game without drawing, for measuring the animation
     window.REPLAY = {kit, R, setCam, get swishes() { return swishes; }, get t() { return t; }, set t(v) { t = v; }, setPlay, get events() { return events; }, get N() { return N; }, S, C, ctl, ST, pm,
-      get ball() { return ballM; }, get ballSrc() { return ballSrc; }, dataBall: lastDataBall, get data() { return {ball, pxy, pid, gcA, qA}; }, get H() { return H; }, get bw() { return bw; }, roster, meta,
+      get ball() { return ballM; }, get ballSrc() { return ballSrc; }, set INERT(v) { INERT = v; }, dataBall: lastDataBall, get data() { return {ball, pxy, pid, gcA, qA}; }, get H() { return H; }, get bw() { return bw; }, roster, meta,
       step(dt) { playing = true; t = Math.min(N - 1, t + dt * FPS); render(performance.now(), dt, false); }};
     const h = window.claude?.hot;
     if (h) { h.snapshot?.(() => ({t, speed})); h.ready?.(d => { if (d && typeof d.t === 'number') { t = d.t; speed = d.speed || 1; $('speed').value = String(speed); } }); }

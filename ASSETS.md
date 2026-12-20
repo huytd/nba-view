@@ -50,13 +50,15 @@ clip, where the ball leaves or reaches the hands. `ball_free` clips (dribble, dr
 | idle | 2.0 | yes | | relaxed stance, breathing |
 | defense | 1.0 | yes | | low stance, arms out |
 | hold | 1.5 | yes | | triple threat, ball at right hip |
-| walk | 0.8 | yes | 3 | |
-| jog | 0.5 | yes | 8 | |
-| sprint | 0.433 | yes | 14 | |
+| walk | 1.1 | yes | 2.5 | stroll, 109 steps/min |
+| walk_fast | 1.0 | yes | 4.6 | brisk walk, 120 steps/min |
+| jog | 0.767 | yes | 7.5 | 157 steps/min |
+| run | 0.7 | yes | 12.5 | 171 steps/min |
+| sprint | 0.633 | yes | 18 | 189 steps/min |
 | backpedal | 0.5 | yes | 6 | moves toward −Z |
 | slide_left / slide_right | 0.433 | yes | 5 | defensive shuffle toward +X / −X |
 | dribble | 0.6 | yes | | standing dribble, ball follows the bone |
-| dribble_run | 0.5 | yes | 8 | dribble while jogging |
+| dribble_run | 0.767 | yes | 7.5 | dribble while jogging |
 | jumpshot | 1.767 | no | | release at 0.74 s |
 | freethrow | 2.033 | no | | release at 0.97 s |
 | layup | 1.733 | no | | release at 0.90 s |
@@ -64,8 +66,12 @@ clip, where the ball leaves or reaches the hands. `ball_free` clips (dribble, dr
 | rebound | 1.4 | no | | jump, catch in front of the face at 0.70 s |
 | celebrate | 0.8 | yes | | fist pump |
 
-`Player.locomote(vx, vz, dt)` picks idle / walk / jog / sprint from the ground speed (thresholds
-0.9, 5 and 11.5 ft/s), sets the playback rate and turns the player smoothly toward the heading.
+Each locomotion clip starts its cycle with the left foot coming down, and `player.json` gives its
+`duty` (share of the cycle a foot is on the floor) besides its speed.
+
+`Player.locomote(vx, vz, dt)` picks idle (under 0.9 ft/s) or the walking / running gait whose own
+speed is nearest, sets the playback rate and turns the player smoothly toward the heading. (The
+replay blends neighbouring gaits instead; see below.)
 
 ## Using it (three.js r128)
 
@@ -100,12 +106,12 @@ number, name, a faint knit).
 
 - lowest point of the mesh above the floor: ≥ 0.000 ft in every clip (no sinking into the floor)
 - distance between hands and ball while held: 0.000 ft in every clip
-- foot slide while planted, at native speed (worst frame): walk 0.82, jog 0.58, sprint 0.93,
-  backpedal 0.35, slides 0.25 / 0.43 ft/s
+- foot slide while planted, at native speed (worst frame): walk 0.13, walk_fast 0.18, jog 0.27,
+  run 0.52, sprint 0.69, backpedal 0.35, slides 0.25 / 0.43 ft/s
 - minimum gap between the feet: ≥ 0.60 ft (feet never cross through each other)
 
 `tools/test_assets.py` loads both GLBs in three.js r128 (the replay's version) and checks that all
-17 clips load with the durations in player.json and that the console has no errors. It writes
+19 clips load with the durations in player.json and that the console has no errors. It writes
 screenshots to `screenshots/assets-*.png`.
 
 ## Rebuild
@@ -137,7 +143,13 @@ poke through). Weights come from Blender's automatic weights, with the trunk rep
 spine profile and the shorts' waist tied to the pelvis so crouches and knee lifts do not fold
 the cloth. Animation is generated in `anim_clips.py`: two-bone IK for arms and legs, a gait
 generator whose foot speed matches the ground at plant and lift, a floor-contact solver, and hand
-targets locked to the ball while it is held.
+targets locked to the ball while it is held. Walking and running come from `stride()`: cadence,
+stance time and stride length follow gait-lab figures for a tall athlete (the stride, not the
+cadence, does most of the speeding up); the planted foot moves back at exactly the ground speed;
+the swing leg is driven by thigh and knee angles keyed over the swing (heel kick behind, knee
+drive, the shank swinging out and the foot pawing back into the next contact), leaving and
+meeting the floor at the ground speed; the hips sink wherever a planted foot would be out of
+reach; arms pump from the shoulder with the elbow near 90 degrees, more flexed in front.
 
 ## In the replay
 
@@ -145,15 +157,20 @@ targets locked to the ball while it is held.
 load, it keeps the drawn court and cylinder markers. What each player does comes from the data:
 
 - **Movement.** Positions are smoothed over ±2.5 frames. Ground speed and direction relative to
-  where the player looks pick walk / jog / sprint, a defensive slide or a backpedal, played at
-  `speed / clip speed` (within each clip's rate range) so the feet keep pace. Gaits change with
-  hysteresis, and a new mode has to hold for 0.2 s; changes between movement clips keep the
-  stride phase. The body turns so each clip's own travel direction (forward, sideways,
-  backwards) is the real one, with a turn-rate cap. Ball handlers look at the basket they attack,
+  where the player looks pick running forward, a defensive slide or a backpedal; a new mode has
+  to hold for 0.2 s. Running forward blends the two gaits either side of the speed (walk 2.5,
+  walk_fast 4.6, jog 7.5, run 12.5, sprint 18 ft/s) by it, and the stride phase turns at speed
+  over the blended stride length, so stride length and cadence both change with speed and the
+  feet keep pace; slides and backpedals play at `speed / clip speed` within a rate range. Each
+  moving state keeps its own phase; a new one starts at the same point of the left foot's cycle
+  as the one it replaces, or from standing with the left foot flat under the body. A change that
+  turns the body round (backpedal to run, slide to run) waits, at most 0.4 s, for a foot to be
+  flat under the hips and pivots over it. The body turns so each clip's own travel direction
+  (forward, sideways, backwards) is the real one, with a turn-rate cap. Ball handlers look at the basket they attack,
   everyone else at the ball; defenders slide and backpedal up to 8 ft/s, others run.
 - **Feet.** Standing players stay put until the tracked position drifts 0.5 ft, then take a
   shuffle step. A toe the clip plants is pinned where it landed and the leg bends (two-bone IK)
-  to keep it there; past 0.75 ft it is dragged rather than snapped free.
+  to keep it there; past 0.75 ft (1.1 ft during a pivot) it is dragged rather than snapped free.
 - **Standing.** The ball handler dribbles, in phase with the bounces in the data, or holds;
   defenders within 30 ft of the basket they defend take the defensive stance; others idle.
 - **Events**, found once when the game loads:

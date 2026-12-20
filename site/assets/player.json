@@ -18,34 +18,59 @@
    "loop": true
   },
   "walk": {
-   "duration": 0.8,
+   "duration": 1.1,
    "loop": true,
-   "speed": 3.0,
+   "speed": 2.5,
    "dir": [
     0.0,
     0.0,
     1.0
-   ]
+   ],
+   "duty": 0.63
+  },
+  "walk_fast": {
+   "duration": 1.0,
+   "loop": true,
+   "speed": 4.6,
+   "dir": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "duty": 0.6
   },
   "jog": {
-   "duration": 0.5,
+   "duration": 0.7667,
    "loop": true,
-   "speed": 8.0,
+   "speed": 7.5,
    "dir": [
     0.0,
     0.0,
     1.0
-   ]
+   ],
+   "duty": 0.43
+  },
+  "run": {
+   "duration": 0.7,
+   "loop": true,
+   "speed": 12.5,
+   "dir": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "duty": 0.31
   },
   "sprint": {
-   "duration": 0.4333,
+   "duration": 0.6333,
    "loop": true,
-   "speed": 14.0,
+   "speed": 18.0,
    "dir": [
     0.0,
     0.0,
     1.0
-   ]
+   ],
+   "duty": 0.255
   },
   "backpedal": {
    "duration": 0.5,
@@ -55,7 +80,8 @@
     -0.0,
     0.0,
     -1.0
-   ]
+   ],
+   "duty": 0.45
   },
   "slide_left": {
    "duration": 0.4333,
@@ -65,7 +91,8 @@
     1.0,
     0.0,
     -0.0
-   ]
+   ],
+   "duty": 0.58
   },
   "slide_right": {
    "duration": 0.4333,
@@ -75,7 +102,8 @@
     -1.0,
     0.0,
     -0.0
-   ]
+   ],
+   "duty": 0.58
   },
   "dribble": {
    "duration": 0.6,
@@ -83,15 +111,16 @@
    "ball_free": true
   },
   "dribble_run": {
-   "duration": 0.5,
+   "duration": 0.7667,
    "loop": true,
-   "speed": 8.0,
+   "speed": 7.5,
    "dir": [
     0.0,
     0.0,
     1.0
    ],
-   "ball_free": true
+   "ball_free": true,
+   "duty": 0.43
   },
   "jumpshot": {
    "duration": 1.7667,

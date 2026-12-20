@@ -148,7 +148,7 @@
       this.currentName = name;
     }
 
-    // Choose idle / walk / jog / sprint from the ground velocity and face the travel direction.
+    // Choose idle or a walking / running gait from the ground velocity and face the travel direction.
     locomote(vx, vz, dt, {idle = 'idle', turnRate = 8} = {}) {
       const sp = Math.hypot(vx, vz) / this.scale;      // in the model's own feet
       if (sp > 0.6) {
@@ -160,7 +160,9 @@
       }
       if (sp < 0.9) { this.play(idle, {fade: 0.25}); return; }
       const C = this.kit.meta.clips;
-      let g = sp < 5.0 ? 'walk' : sp < 11.5 ? 'jog' : 'sprint';
+      // the gait whose own speed is nearest (the replay blends neighbouring gaits instead)
+      const g = ['walk', 'walk_fast', 'jog', 'run', 'sprint'].filter(k => C[k])
+        .reduce((b, k) => Math.abs(Math.log(sp / C[k].speed)) < Math.abs(Math.log(sp / C[b].speed)) ? k : b);
       const rate = Math.max(0.6, Math.min(1.7, sp / C[g].speed));
       if (this.currentName !== g) this.play(g, {fade: 0.18, timeScale: rate});
       else this.current.timeScale = rate;

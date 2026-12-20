@@ -190,6 +190,8 @@ class Poser:
         a = self.length[upper]
         b = sum(self.length[n] for n in lowers)
         D = target - S
+        if upper.startswith('thigh'):
+            self.stretch = max(getattr(self, 'stretch', 0.0), D.length / (a + b))
         d = min(max(D.length, abs(a - b) + 1e-3), a + b - 1e-4)
         dh = D.normalized()
         pp = pole - dh * pole.dot(dh)
@@ -452,8 +454,205 @@ def gait(name, T, v, duty, m=(0, -1, 0), lift=0.3, kick=0.0, bob=0.05, bob_run=F
             arms(P, ph)
         poses.append(P)
     # dir is the travel direction in glTF / three.js axes (x, y up, z forward)
-    return dict(name=name, poses=poses, loop=True, speed=abs(v),
+    return dict(name=name, poses=poses, loop=True, speed=abs(v), duty=duty,
                 dir=[round(m.x * (1 if v > 0 else -1), 3), 0.0, round(-m.y * (1 if v > 0 else -1), 3)])
+
+
+# ---------------------------------------------------------------------------
+# forward walking and running
+#
+# The stance foot is pinned to the floor (it moves back at exactly the ground speed); the swing
+# leg is driven by thigh and knee angles keyed over the swing, as gait-lab curves give them
+# (heel kick up behind, knee drive forward, then the shank swings out and the foot paws back
+# into the next contact), so the knee bends and straightens the way a real leg does instead of
+# the foot gliding along a fixed arc. The hips drop wherever a stance foot would be out of reach.
+L_TH = (J['hip_L'] - J['knee_L']).length
+L_SH = (J['knee_L'] - J['ankle_L']).length
+HIPS0 = J['hips'].copy()
+
+
+def _hermite_keys(keys, u):
+    """Catmull-Rom through keys [(u, (values...))], u ascending; the ends use one-sided slopes."""
+    n = len(keys)
+    i = 0
+    while i < n - 2 and u > keys[i + 1][0]:
+        i += 1
+    u0, a = keys[i]; u1, b = keys[i + 1]
+    h = u1 - u0
+    t = min(max((u - u0) / h, 0.0), 1.0)
+
+    def slope(j, k):
+        lo, hi = max(j - 1, 0), min(j + 1, n - 1)
+        return (keys[hi][1][k] - keys[lo][1][k]) / (keys[hi][0] - keys[lo][0])
+    h00, h10 = 2 * t ** 3 - 3 * t ** 2 + 1, t ** 3 - 2 * t ** 2 + t
+    h01, h11 = -2 * t ** 3 + 3 * t ** 2, t ** 3 - t ** 2
+    return [h00 * a[k] + h10 * h * slope(i, k) + h01 * b[k] + h11 * h * slope(i + 1, k) for k in range(len(a))]
+
+
+def _leg_angles(H, A):
+    """Sagittal thigh angle (forward of vertical) and knee flexion, degrees, reaching A from H."""
+    fwd, down = H.y - A.y, H.z - A.z
+    d = min(math.hypot(fwd, down), (L_TH + L_SH) * 0.999)
+    beta = math.atan2(fwd, down)
+    ca = (L_TH * L_TH + d * d - L_SH * L_SH) / (2 * L_TH * d)
+    ck = (L_TH * L_TH + L_SH * L_SH - d * d) / (2 * L_TH * L_SH)
+    th = beta + math.acos(min(1.0, max(-1.0, ca)))
+    return th / D2R, 180.0 - math.acos(min(1.0, max(-1.0, ck))) / D2R
+
+
+def _leg_fk(H, th, kn, x):
+    t, p = th * D2R, (th - kn) * D2R
+    return V(x, H.y - L_TH * math.sin(t) - L_SH * math.sin(p), H.z - L_TH * math.cos(t) - L_SH * math.cos(p))
+
+
+def stride(name, v, frames, duty, front, swing, crouch, bob, run=True, lean=4.0, yaw=6.0, chest_yaw=None,
+           roll=2.0, width=0.30, contact_pitch=-10.0, off_pitch=30.0, foot_yaw=6.0, kout=0.15,
+           arm=(0.0, 20.0, 15.0, 10.0), abd=10.0, eo=0.0, curl=12.0, thumb=8.0, arms=None,
+           head_p=None, reach=0.985, rise=3.0, fall=2.0, clear=0.07, late=0.93):
+    """Forward locomotion at v ft/s, one stride (left and right step) in `frames` frames.
+    duty: share of the cycle a foot is on the floor; front: share of the stance length the foot
+    lands ahead of the hip; swing: keys (u, thigh, knee, ankle) over the swing, u = 0 at toe-off
+    and 1 at touchdown, angles in degrees (ankle: plantar flexion relative to the shank);
+    arm: (mean swing, swing amplitude, elbow, extra elbow when forward).
+    The swing leaves and meets the floor at the ground speed: just after toe-off the foot still
+    moves back (rising at `rise` ft/s), and just before touchdown it is already moving back
+    (falling at `fall` ft/s), so it neither pops off nor skids into the plant. Toes keep `clear`
+    ft above the floor in mid-swing (the ankle flexes up if they would scuff)."""
+    m = V(0, -1, 0)
+    Tc = frames / FPS
+    D = v * Tc * duty
+    F = front * D
+    lead = {'L': 0.0, 'R': 0.5}
+
+    def pelvis(ph):
+        c = math.cos(4 * math.pi * (ph - duty / 2))
+        bz = -bob * c if run else bob * (c - 1)
+        tw = math.cos(2 * math.pi * ph)
+        return V(0, 0, -crouch + bz), V(lean * 0.35, roll * math.sin(2 * math.pi * ph), -yaw * tw)
+
+    def hip_joint(side, off, hr):
+        s = 1 if side == 'L' else -1
+        return HIPS0 + off + euler(hr.x, hr.y, hr.z) @ (J['hip_' + side] - HIPS0)
+
+    def stance(side, u):
+        s = 1 if side == 'L' else -1
+        along = F - D * u
+        heel_off = 0.45 if run else 0.6
+        if u < 0.2:
+            pitch = contact_pitch * (1 - smootherstep(u / 0.2))
+        elif u < heel_off:
+            pitch = 0.0
+        else:
+            pitch = off_pitch * ((u - heel_off) / (1 - heel_off)) ** 1.5
+        a, toe = foot_pose(side, along, s * (width - HIP_X), 0.0, pitch, m)
+        return a, pitch, toe
+
+    # the hips sink where a planted foot would be out of reach (heel strike, toe-off)
+    NG = 360
+    need = []
+    for gi in range(NG):
+        ph = gi / NG
+        off, hr = pelvis(ph)
+        drop = 0.0
+        for side, s in SIDES:
+            fph = (ph - lead[side]) % 1.0
+            if fph >= duty:
+                continue
+            a, _, _ = stance(side, fph / duty)
+            Hj = hip_joint(side, off, hr)
+            R = (L_TH + L_SH) * reach
+            dxy2 = (Hj.x - a.x) ** 2 + (Hj.y - a.y) ** 2
+            zmax = a.z + math.sqrt(max(R * R - dxy2, 0.0))
+            drop = max(drop, Hj.z - zmax)
+        need.append(drop)
+    w = NG // 24                       # widen then smooth, so the dip is gentle and still enough
+    wide = [max(need[(gi + k) % NG] for k in range(-w, w + 1)) for gi in range(NG)]
+    for _ in range(3):
+        wide = [(wide[(gi - 1) % NG] + 2 * wide[gi] + wide[(gi + 1) % NG]) / 4 for gi in range(NG)]
+    sm = [sum(wide[(gi + k) % NG] for k in range(-w, w + 1)) / (2 * w + 1) for gi in range(NG)]
+    sink = [max(a, b) for a, b in zip(sm, need)]
+
+    def hips(ph):
+        off, hr = pelvis(ph)
+        g = ph * NG
+        i0 = int(g) % NG
+        f = g - int(g)
+        off = off - V(0, 0, sink[i0] * (1 - f) + sink[(i0 + 1) % NG] * f)
+        return off, hr
+
+    cy = yaw * 0.7 if chest_yaw is None else chest_yaw
+    chest_pitch = lean
+    _said = set()
+    poses = []
+    for fi in range(frames + 1):
+        ph = (fi / frames) % 1.0
+        P = base_pose()
+        off, hr = hips(ph)
+        P['hip'] = off
+        P['hip_r'] = hr
+        tw = math.cos(2 * math.pi * ph)
+        P['sp'] = V(lean * 0.25, 0, 0)
+        P['sp1'] = V(lean * 0.25, 0, cy * 0.45 * tw)
+        P['sp2'] = V(lean * 0.15, 0, cy * 0.55 * tw)
+        P['neck'] = V(-lean * 0.75 if head_p is None else head_p, 0, -cy * 0.6 * tw)
+        for side, s in SIDES:
+            fph = (ph - lead[side]) % 1.0
+            if fph < duty:
+                a, pitch, toe = stance(side, fph / duty)
+            else:
+                u = (fph - duty) / (1 - duty)
+                # angles at this foot's toe-off and next touchdown, with the hips as they are then
+                ph_to = (lead[side] + duty) % 1.0
+                ph_td = lead[side] % 1.0
+                o0, r0 = hips(ph_to)
+                o1, r1 = hips(ph_td)
+                a0, p0, toe0 = stance(side, 1.0)
+                a1, p1, toe1 = stance(side, 0.0)
+                th0, kn0 = _leg_angles(hip_joint(side, o0, r0), a0)
+                th1, kn1 = _leg_angles(hip_joint(side, o1, r1), a1)
+                ank0, ank1 = p0 - (kn0 - th0), p1 - (kn1 - th1)
+                # one key just after toe-off and one just before touchdown, on the ground-speed line
+                sw_t = (1 - duty) * Tc
+                ue, ul = 0.08, late
+                oe, re_ = hips((ph_to + ue * (1 - duty)) % 1.0)
+                ol, rl = hips((ph_td - (1 - ul) * (1 - duty)) % 1.0)
+                ae = a0 + V(0, v * ue * sw_t, rise * ue * sw_t)
+                al = a1 + V(0, -v * (1 - ul) * sw_t, fall * (1 - ul) * sw_t)
+                the, kne = _leg_angles(hip_joint(side, oe, re_), ae)
+                thl, knl = _leg_angles(hip_joint(side, ol, rl), al)
+                # the foot keeps its world pitch through those two keys (no flap at toe-off,
+                # no slap at touchdown)
+                keys = [(0.0, (th0, kn0, ank0)), (ue, (the, kne, p0 + 4 - (kne - the)))] + \
+                       [(k[0], k[1:]) for k in swing] + \
+                       [(ul, (thl, knl, p1 - 2 - (knl - thl))), (1.0, (th1, kn1, ank1))]
+                if side not in _said:
+                    _said.add(side)
+                    print('stride', name, 'toe-off thigh %.0f knee %.0f, touchdown thigh %.0f knee %.0f' % (th0, kn0, th1, kn1))
+                th, kn, ank = _hermite_keys(keys, u)
+                Hj = hip_joint(side, off, hr)
+                x = a0.x + (a1.x - a0.x) * u
+                a = _leg_fk(Hj, th, kn, x)
+                pitch = kn - th + ank
+                # toe clearance: flex the ankle up (toes up) until the toes clear the floor
+                # (not in the last part of the swing, where the foot sets up its landing)
+                need = BALL_Z + clear * smootherstep(u / 0.15) * (1 - smootherstep((u - 0.7) / 0.2))
+                tip = J['toe_L'] - J['ankle_L']
+                while pitch > -30 and a.z + (Rx(pitch) @ tip).z < need:
+                    pitch -= 1.0
+                toe = toe0 * (1 - smootherstep(u / 0.25)) + toe1 * smootherstep((u - 0.8) / 0.2)
+            P['leg_' + side] = leg(side, a, pitch, s * foot_yaw, toe, kout=kout)
+        if arms is None:
+            mean, amp, el, el_fwd = arm
+            ta = math.cos(2 * math.pi * (ph - 0.03))
+            for side, s in SIDES:
+                k = -ta if side == 'L' else ta           # +1: this arm fully forward
+                sw = mean - chest_pitch + amp * k
+                P['arm_' + side] = arm_fk(side, swing=sw, abd=abd, elbow=el + el_fwd * max(k, 0.0) - 0.3 * el_fwd * max(-k, 0.0),
+                                          eo=eo, curl=curl, thumb=thumb)
+        else:
+            arms(P, ph)
+        poses.append(P)
+    return dict(name=name, poses=poses, loop=True, speed=abs(v), duty=duty, dir=[0.0, 0.0, 1.0])
 
 
 # ---------------------------------------------------------------------------
@@ -530,14 +729,32 @@ def make_clips():
     clips.append(clip_keys('hold', keys, loop=True))
 
     # --- locomotion ---------------------------------------------------------
-    clips.append(gait('walk', T=0.80, v=3.0, duty=0.60, lift=0.18, bob=0.035, lean=3, arm_swing=16,
-                      elbow=14, yaw=6, contact_pitch=-14, off_pitch=32, swing_pitch=10))
-    clips.append(gait('jog', T=0.50, v=8.0, duty=0.32, lift=0.28, kick=0.42, bob=0.07, bob_run=True,
-                      lean=9, arm_swing=32, elbow=78, yaw=9, crouch=0.10, stance_off=0.08,
-                      contact_pitch=-4, off_pitch=38, swing_pitch=35))
-    clips.append(gait('sprint', T=0.42, v=14.0, duty=0.25, lift=0.35, kick=0.70, bob=0.09, bob_run=True,
-                      lean=17, arm_swing=52, elbow=88, yaw=11, crouch=0.14, stance_off=0.0,
-                      contact_pitch=4, off_pitch=48, swing_pitch=45, head_p=-12))
+    # Forward gaits at five speeds; the replay blends neighbours by speed. Cadence and stride come
+    # from gait-lab numbers for a tall athlete: walking ~110-120 steps a minute, jogging ~155,
+    # running ~170 and sprinting ~190, with the stride (not the cadence) doing most of the work.
+    # swing keys: (u, thigh, knee, ankle)
+    walk_arms = dict(abd=8, curl=14, thumb=10)
+    clips.append(stride('walk', v=2.5, frames=33, duty=0.63, front=0.45, run=False, crouch=0.02, bob=0.015,
+                        lean=3, yaw=5, roll=2.5, width=0.30, contact_pitch=-16, off_pitch=28, reach=0.997,
+                        swing=[(0.32, 15, 56, -6), (0.66, 22, 28, -8)], arm=(-6, 13, 14, 12), rise=1.0,
+                        fall=1.0, clear=0.13, **walk_arms))
+    clips.append(stride('walk_fast', v=4.6, frames=30, duty=0.60, front=0.44, run=False, crouch=0.03, bob=0.03,
+                        lean=4, yaw=7, roll=3, width=0.29, contact_pitch=-18, off_pitch=36, reach=0.997,
+                        swing=[(0.32, 12, 62, -4), (0.66, 27, 32, -8)], arm=(-8, 20, 16, 18), rise=1.5,
+                        fall=1.0, clear=0.13, **walk_arms))
+    run_arms = dict(abd=12, eo=6, curl=55, thumb=30)
+    jog_kw = dict(v=7.5, frames=23, duty=0.43, front=0.38, crouch=0.14, bob=0.09, lean=8, yaw=9, roll=3,
+                  width=0.22, contact_pitch=-6, off_pitch=38,
+                  swing=[(0.50, 14, 95, 15), (0.78, 36, 60, 2)])
+    clips.append(stride('jog', arm=(-8, 26, 82, 18), **jog_kw, **run_arms))
+    clips.append(stride('run', v=12.5, frames=21, duty=0.31, front=0.36, crouch=0.17, bob=0.10, lean=12, yaw=11,
+                        roll=3, width=0.19, contact_pitch=-2, off_pitch=44,
+                        swing=[(0.45, 16, 112, 20), (0.76, 48, 72, 6)],
+                        arm=(-9, 36, 85, 20), **run_arms))
+    clips.append(stride('sprint', v=18.0, frames=19, duty=0.255, front=0.34, crouch=0.17, bob=0.10, lean=16, yaw=13,
+                        roll=3, width=0.17, contact_pitch=6, off_pitch=52,
+                        swing=[(0.42, 20, 128, 22), (0.74, 64, 86, 10)],
+                        arm=(-6, 48, 88, 22), **run_arms))
 
     def backpedal_arms(P, ph):
         tw = math.cos(2 * math.pi * ph)
@@ -595,9 +812,7 @@ def make_clips():
         tw = math.cos(2 * math.pi * ph)
         P['arm_L'] = arm_fk('L', swing=-30 * tw, abd=12, elbow=75)
         dribble_at(P, ph, T(-0.55, -1.05, 2.55), V(-0.62 * SXY, -1.75 * SXY, BALL_R))
-    clips.append(gait('dribble_run', T=0.50, v=8.0, duty=0.32, lift=0.28, kick=0.38, bob=0.07, bob_run=True,
-                      lean=11, yaw=7, crouch=0.12, stance_off=0.08, contact_pitch=-4, off_pitch=38,
-                      swing_pitch=35, arms=run_dribble_arms) | {'ball_free': True})
+    clips.append(stride('dribble_run', arms=run_dribble_arms, **jog_kw) | {'ball_free': True})
 
     # --- jump shot: two hands up to a set point above the forehead, shooting hand under the
     # ball, guide hand on its side; jump, release near the top with the arm extended, gooseneck
@@ -811,11 +1026,14 @@ def build_all(rig):
     clips = make_clips()
     meta = {'units': 'feet', 'fps': FPS, 'forward': '+Z', 'height': B.H, 'ballRadius': BALL_R, 'clips': {}}
     for c in clips:
+        poser.stretch = 0.0
         act = bake(rig, c, poser)
+        if c.get('speed'):
+            print('leg reach', c['name'], round(poser.stretch, 3))
         info = {'duration': round((len(c['poses']) - 1) / FPS, 4), 'loop': c['loop']}
         if c.get('speed'):
             info['speed'] = round(c['speed'], 3)
-        for k in ('release', 'catch', 'dir', 'ball_free'):
+        for k in ('release', 'catch', 'dir', 'ball_free', 'duty'):
             if k in c:
                 info[k] = c[k]
         meta['clips'][c['name']] = info

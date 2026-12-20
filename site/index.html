@@ -699,26 +699,98 @@ function activeEvent(r, tt) {
 
 // --- animation driver ---------------------------------------------------------------------------
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
-// Locomotion clips share one stride phase convention (phase 0 = same point of the left foot's
-// cycle), so a change between them keeps the stride phase and the planted foot stays planted.
-const LOCO = new Set(['walk', 'jog', 'sprint', 'backpedal', 'slide_left', 'slide_right']);
-function setClip(st, name, {rate = 1, time = null, fade = 0.2, snap = false} = {}) {
-  const pl = st.pl, a = pl.actions[name];
-  if (pl.currentName !== name) {
-    const prev = pl.current, prevName = pl.currentName;
-    if (snap) {
-      for (const k in pl.actions) if (pl.actions[k] !== a) pl.actions[k].stop();
-      a.reset().setEffectiveWeight(1).play();
-      pl.current = a; pl.currentName = name;
-    } else {
-      const loco = LOCO.has(name) && LOCO.has(prevName) && prev;
-      pl.play(name, {fade: loco ? 0.15 : fade});
-      if (loco) a.time = (prev.time / prev.getClip().duration) * a.getClip().duration;
+// The base layer: one clip drives the whole body, or, running forward, the two gaits either side
+// of the player's speed (walk 2.5, walk_fast 4.6, jog 7.5, run 12.5, sprint 18 ft/s) blended by
+// it, so stride length and cadence both grow with speed the way they do in a real runner instead
+// of one clip being played faster or slower. Every locomotion clip starts its cycle with the left
+// foot coming down. Changes between states cross-fade; each moving state keeps its own stride
+// phase, and a new one starts at the same point of the left foot's stance or swing as the one it
+// replaces (so a planted foot stays planted through the change), or, from standing, with the left
+// foot flat under the body. A change that turns the body round (backpedal to run, slide to run)
+// waits, at most 0.4 s, until a foot is flat under the hips, and both states meet there: the body
+// pivots over that foot instead of swinging a foot planted far ahead or behind round with it.
+const LOCO = new Set(['walk', 'walk_fast', 'jog', 'run', 'sprint', 'backpedal', 'slide_left', 'slide_right']);
+const FWD = ['walk', 'walk_fast', 'jog', 'run', 'sprint'];
+const isLoco = k => k === 'fwd' || LOCO.has(k);
+function fwdMix(sp) {
+  const C = kit.meta.clips;
+  let i = 0;
+  while (i < FWD.length - 2 && sp > C[FWD[i + 1]].speed) i++;
+  const a = FWD[i], b = FWD[i + 1], va = C[a].speed, vb = C[b].speed;
+  const w = Math.max(0, Math.min(1, (sp - va) / (vb - va)));
+  // ground covered in one stride cycle, which sets how fast the phase turns
+  return {a, b, w, stride: (1 - w) * va * C[a].duration + w * vb * C[b].duration};
+}
+// share of the cycle the left foot is down, for a state
+const dutyOf = (k, mix) => kit.meta.clips[k === 'fwd' ? (mix.w < 0.5 ? mix.a : mix.b) : k].duty || 0.5;
+// the same point of the left foot's cycle in a gait with another stance share
+const remapPhase = (ph, d0, d1) => ph < d0 ? ph / d0 * d1 : d1 + (ph - d0) / (1 - d0) * (1 - d1);
+function setClip(st, name, {rate = 1, time = null, fade = 0.2, snap = false, sp = 0, dtp = 0, pivot = false} = {}) {
+  const pl = st.pl, A = pl.actions;
+  let B = st.base;
+  if (!B) {
+    for (const k in A) A[k].stop();
+    B = st.base = {w: {}, ph: {}, rate: {}, on: new Set(), key: null, mix: fwdMix(0), pend: null, wait: 0};
+  }
+  const want = name;
+  let foot = -1;          // the foot both states meet on, flat under the body
+  if (B.key !== name && !snap && pivot && isLoco(B.key) && isLoco(name) && B.ph[B.key] != null) {
+    const old = B.key, d0 = dutyOf(old, B.mix), p0 = B.ph[old];
+    const r0 = old === 'fwd' ? sp / fwdMix(sp).stride : B.rate[old] || 0, step = dtp * r0;
+    B.wait = B.pend === name ? B.wait + dtp : 0; B.pend = name;
+    [d0 / 2, 0.5 + d0 / 2].forEach((m, k) => { if ((((m - p0) % 1) + 1) % 1 <= step) foot = k; });
+    if (foot < 0 && B.wait < 0.4) {           // not yet: keep moving the old way
+      name = old;
+      if (old !== 'fwd') rate = Math.max(RATE[old][0], Math.min(RATE[old][1], sp / kit.meta.clips[old].speed));
     }
   }
-  const cur = pl.current;
-  if (time != null) { cur.timeScale = 0; cur.time = Math.max(0, Math.min(cur.getClip().duration - 1e-3, time)); }
-  else cur.timeScale = rate;
+  if (want === B.key || !pivot) B.pend = null;
+  const mix = name === 'fwd' ? fwdMix(sp) : null;
+  if (B.key !== name || snap) {
+    if (isLoco(name)) {
+      const d1 = dutyOf(name, mix || B.mix);
+      if (foot >= 0) { B.ph[name] = foot * 0.5 + d1 / 2; fade = 0.15; st.pivotT = 0.35; }
+      else if (!snap && isLoco(B.key) && B.ph[B.key] != null) {
+        B.ph[name] = remapPhase(B.ph[B.key], dutyOf(B.key, B.mix), d1);
+        fade = 0.15;
+      } else if (B.ph[name] == null || !B.w[name]) B.ph[name] = d1 / 2;
+    }
+    B.key = name;
+  }
+  if (mix) { B.mix = mix; B.rate.fwd = sp / mix.stride; }
+  else if (LOCO.has(name)) B.rate[name] = rate / A[name].getClip().duration;
+  if (snap) B.w = {[name]: 1};
+  else {
+    const cur = B.w[name] || 0, nw = Math.min(1, cur + (fade > 0 ? dtp / fade : 1));
+    const k = cur < 1 ? (1 - nw) / (1 - cur) : 0;
+    for (const s in B.w) if (s !== name && (B.w[s] *= k) < 1e-3) { delete B.w[s]; delete B.ph[s]; }
+    B.w[name] = nw;
+  }
+  // states fading out keep turning at the rate they had
+  for (const s in B.w) if (isLoco(s)) B.ph[s] = (B.ph[s] + dtp * (B.rate[s] || 0)) % 1;
+
+  const W = {}, P = {};
+  for (const s in B.w) {
+    if (s === 'fwd') {
+      W[B.mix.a] = (W[B.mix.a] || 0) + B.w[s] * (1 - B.mix.w);
+      W[B.mix.b] = (W[B.mix.b] || 0) + B.w[s] * B.mix.w;
+      P[B.mix.a] = P[B.mix.b] = B.ph.fwd;
+    } else { W[s] = (W[s] || 0) + B.w[s]; P[s] = B.ph[s]; }
+  }
+  for (const k of B.on) if (!(W[k] > 1e-4)) { A[k].stop(); B.on.delete(k); }
+  for (const k in W) {
+    if (!(W[k] > 1e-4)) continue;
+    const a = A[k];
+    if (!B.on.has(k)) { a.reset().play(); B.on.add(k); }
+    a.setEffectiveWeight(W[k]);
+    if (LOCO.has(k)) { a.timeScale = 0; a.time = P[k] * a.getClip().duration; }
+    else if (k === name) {
+      if (time != null) { a.timeScale = 0; a.time = Math.max(0, Math.min(a.getClip().duration - 1e-3, time)); }
+      else a.timeScale = rate;
+    }
+  }
+  pl.currentName = name === 'fwd' ? (B.mix.w < 0.5 ? B.mix.a : B.mix.b) : name;
+  return name;
 }
 function overlay(st, name, time, dtp, snap) {
   // upper body from `name` over whatever the legs do; weight 30 vs 1 gives it ~97% of the blend
@@ -733,15 +805,8 @@ function overlay(st, name, time, dtp, snap) {
 }
 
 function hoopXY(h) { return HOOPS[h]; }
-// Gait with hysteresis: the thresholds to go up a gait sit above those to come back down,
-// so a player near a boundary does not flicker between clips.
-const RATE = {walk: [0.35, 2.0], jog: [0.5, 1.6], sprint: [0.7, 1.4], slide_left: [0.4, 1.8], slide_right: [0.4, 1.8], backpedal: [0.4, 1.8]};
-function pickGait(g, sp) {
-  if (g === 'walk') return sp > 6.3 ? 'jog' : 'walk';
-  if (g === 'jog') return sp < 4.2 ? 'walk' : sp > 12.3 ? 'sprint' : 'jog';
-  if (g === 'sprint') return sp < 10.8 ? 'jog' : 'sprint';
-  return sp < 5 ? 'walk' : sp < 11.5 ? 'jog' : 'sprint';
-}
+// playback-rate limits of the sideways and backwards gaits (forward running blends by speed instead)
+const RATE = {slide_left: [0.4, 1.8], slide_right: [0.4, 1.8], backpedal: [0.4, 1.8]};
 // Phase (0..1) of the dribble at game frame tt, from the bounces in the tracking data.
 function dribblePhase(tt) {
   let lo = 0, hi = bounces.length;
@@ -791,7 +856,6 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
   x = st.anc[0]; y = st.anc[1];
   pm[r].position.set(x - 47, 0, y - 25);
   const sp = Math.hypot(vx, vy) / pl.scale;
-  st.spf = snap || st.spf == null ? sp : st.spf + (sp - st.spf) * Math.min(1, dtp / 0.3);   // for picking the gait
 
   // what to look at when not simply running forward
   let fx, fy;
@@ -825,13 +889,6 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
   // a shuffle step plays the matching step clip while the mode itself stays 'stand'
   const sRel = wrap(Math.atan2(vx, vy) - st.yaw);
   const stepMode = st.stepping ? (Math.abs(sRel) < 0.95 ? 'walk' : Math.abs(sRel) > 2.2 ? 'backpedal' : vx * Math.cos(st.yaw) - vy * Math.sin(st.yaw) > 0 ? 'slide_left' : 'slide_right') : null;
-  st.gaitAge = (st.gaitAge || 0) + dtp;
-  let g = pickGait(snap ? null : st.gait, st.spf);
-  // the filtered speed lags hard accelerations: if the current gait cannot reach the real speed
-  // within its playback-rate range, change now
-  const outOfRange = st.gait && (sp > C[st.gait].speed * RATE[st.gait][1] || sp < C[st.gait].speed * RATE[st.gait][0] * 0.8);
-  if (outOfRange) g = pickGait(null, sp);
-  if (snap || !st.gait || (g !== st.gait && (st.gaitAge > 0.4 || outOfRange))) { if (g !== st.gait) st.gaitAge = 0; st.gait = g; }
 
   const dph = dribbling ? dribblePhase(t) : null;
   const dribbleTime = dph == null ? null : (kit.bounceT.dribble + dph * C.dribble.duration) % C.dribble.duration;
@@ -840,8 +897,8 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
     clip = ev.clip; time = (t - ev.start) / FPS;
   } else {
     if (stepMode && !(handler && dribbling)) {
-      clip = stepMode;
-      rate = Math.max(RATE[clip][0], Math.min(RATE[clip][1], sp / C[clip].speed));
+      clip = stepMode === 'walk' ? 'fwd' : stepMode;
+      if (clip !== 'fwd') rate = Math.max(RATE[clip][0], Math.min(RATE[clip][1], sp / C[clip].speed));
       if (handler) oName = 'hold';
     } else if (mode === 'stand') {
       if (handler) { clip = dribbling ? 'dribble' : 'hold'; if (dribbling) time = dribbleTime; }
@@ -850,15 +907,18 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
         clip = !offense && Math.hypot(x - hx, y - hy) < 30 ? 'defense' : 'idle';
       }
     } else {
-      clip = mode === 'run' ? st.gait : mode;
-      const [lo, hi] = RATE[clip];
-      rate = Math.max(lo, Math.min(hi, sp / C[clip].speed));
+      clip = mode === 'run' ? 'fwd' : mode;
+      if (clip !== 'fwd') rate = Math.max(RATE[clip][0], Math.min(RATE[clip][1], sp / C[clip].speed));
       // the legs keep the gait; the arms dribble in step with the real bounces, or hold the ball
       if (handler) { oName = dribbling ? 'dribble' : 'hold'; if (dribbling) oTime = dribbleTime; }
     }
     if (ev) { oName = ev.clip; oTime = (t - ev.start) / FPS; }   // pass while moving
   }
-  setClip(st, clip, {rate, time, snap, fade: stepMode || st.lastStep ? 0.1 : time != null && clip !== 'dribble' ? 0.12 : 0.22});
+  const tr = Math.atan2(vx, vy);
+  const OFF = {fwd: 0, walk: 0, slide_left: -Math.PI / 2, slide_right: Math.PI / 2, backpedal: Math.PI};
+  const wantMove = ev && clip === ev.clip ? null : !stepMode && mode !== 'stand' ? clip : null;
+  const pivot = !!wantMove && Math.abs(wrap(tr + OFF[wantMove] - st.yaw)) > 1.0;
+  const eff = setClip(st, clip, {rate, time, snap, sp, dtp, pivot, fade: stepMode || st.lastStep ? 0.1 : time != null && clip !== 'dribble' ? 0.12 : 0.22});
   st.lastStep = !!stepMode;
   overlay(st, oName, oTime, dtp, snap);
 
@@ -866,9 +926,7 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
   // sideways, backwards), so the body is turned to make that direction the real direction of
   // travel; otherwise the planted foot would be dragged sideways. Standing players keep their
   // feet planted until the target drifts more than 35 degrees, then turn at a walking pace.
-  const tr = Math.atan2(vx, vy);
-  const OFF = {run: 0, walk: 0, jog: 0, sprint: 0, slide_left: -Math.PI / 2, slide_right: Math.PI / 2, backpedal: Math.PI};
-  const moveClip = ev && clip === ev.clip ? null : stepMode || (mode !== 'stand' ? clip : null);
+  const moveClip = ev && clip === ev.clip ? null : stepMode || (mode !== 'stand' ? eff : null);
   const yawWant = moveClip && OFF[moveClip] != null && !st.stepping ? tr + OFF[moveClip] : look;
   if (snap) { st.yaw = yawWant; st.turning = false; }
   else {
@@ -955,6 +1013,7 @@ function shotPose(r, dataBall) {
 const footQ = new THREE.Quaternion(), footP = new THREE.Quaternion(), ankT = new THREE.Vector3(), toeA = new THREE.Vector3(), ankA = new THREE.Vector3();
 function footLock(r, dtp, snap) {
   const st = ST[r], pl = st.pl;
+  st.pivotT = Math.max(0, (st.pivotT || 0) - dtp);
   const legs = st.legs ||= ['L', 'R'].map(sd => ({b: ['thigh_', 'shin_', 'foot_', 'toe_'].map(n => pl.root.getObjectByName(n + sd)), lock: null, off: new THREE.Vector3(), w: 0}));
   pl.root.updateMatrixWorld(true);
   st.airborne = true;
@@ -967,8 +1026,9 @@ function footLock(r, dtp, snap) {
     if (planted) {
       if (!L.lock) L.lock = toeA.clone();
       L.off.set(L.lock.x - toeA.x, 0, L.lock.z - toeA.z);
-      // past what the leg can absorb, the pinned toe is dragged along rather than let go
-      const m = L.off.length(), MAX = 0.75 * pl.scale;
+      // past what the leg can absorb, the pinned toe is dragged along rather than let go (more slack
+      // while the body turns round over it in a pivot)
+      const m = L.off.length(), MAX = (st.pivotT > 0 ? 1.1 : 0.75) * pl.scale;
       if (m > MAX) { L.off.multiplyScalar(MAX / m); L.lock.set(toeA.x + L.off.x, L.lock.y, toeA.z + L.off.z); }
       L.w = 1;
     } else {

@@ -1,4 +1,4 @@
-vendor/
+vendor
 build/
 __pycache__/
 *.blend1

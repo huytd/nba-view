@@ -142,6 +142,7 @@ header p{margin:4px 0 0;color:var(--mute);font-size:15px;max-width:70ch}
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/environments/RoomEnvironment.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
 <script src="player-kit.js"></script>
 <script>
 {
@@ -269,6 +270,41 @@ const UPPER = /^(spine|spine1|spine2|neck|head|clavicle_.|upperarm_.|forearm_.|f
 const HEIGHT = {G: 6.35, F: 6.7, C: 6.95};
 const posHeight = pos => { const h = String(pos || 'F').split('-').map(k => HEIGHT[k] || 6.6); return h.reduce((a, b) => a + b, 0) / h.length; };
 
+// soft round contact shadow (ambient occlusion where feet and ball meet the floor)
+const blobTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(0,0,0,1)'); gr.addColorStop(0.45, 'rgba(0,0,0,0.55)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+})();
+function blob(size, opacity) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({map: blobTex, color: 0x000000, transparent: true, opacity, depthWrite: false, toneMapped: false}));
+  m.rotation.x = -Math.PI / 2; m.position.y = 0.03; m.renderOrder = 2;
+  return m;
+}
+let ballBlob = blob(1.4, 0);
+
+// Glossy hardwood: what stands on the floor is mirrored in it. The mirror image is rendered with a
+// transparent background, so only real objects reflect; it is blurred a little and laid over the
+// floor with a Fresnel weight, faint from above and stronger at grazing angles, as on a varnished floor.
+// The render target already holds tone-mapped sRGB, so the shader passes it through unchanged.
+const FLOOR_REFLECT = {
+  uniforms: {color: {value: null}, tDiffuse: {value: null}, textureMatrix: {value: null}, texel: {value: new THREE.Vector2(1 / 1024, 1 / 512)}},
+  vertexShader: `uniform mat4 textureMatrix; varying vec4 vUv; varying vec3 vW;
+    void main() { vUv = textureMatrix * vec4(position, 1.0); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 texel; varying vec4 vUv; varying vec3 vW;
+    void main() {
+      vec2 uv = vUv.xy / vUv.w;
+      vec4 c = texture2D(tDiffuse, uv) * 0.24;
+      for (int k = 0; k < 8; k++) { float a = float(k) * 0.785398; c += texture2D(tDiffuse, uv + vec2(cos(a), sin(a)) * texel * 2.5) * 0.095; }
+      float cosT = clamp(abs(normalize(cameraPosition - vW).y), 0.0, 1.0);
+      float f = 0.13 + 0.32 * pow(1.0 - cosT, 4.0);
+      gl_FragColor = vec4(c.rgb * f, c.a * f);
+    }`
+};
+const lowEnd = Math.min(screen.width, screen.height) < 600 || (navigator.hardwareConcurrency || 8) < 4;
+
 function buildPlayers() {
   const legacyBody = new THREE.CylinderGeometry(0.95, 0.8, 5.4, 20), legacyHead = new THREE.SphereGeometry(0.55, 16, 12);
   roster.forEach((p, i) => {
@@ -276,8 +312,9 @@ function buildPlayers() {
     if (kit) {
       const pl = new PlayerKit.Player(kit, {team: PlayerKit.TEAMS[T.abbr], number: p.jersey, name: p.last, seed: i * 7 + p.team, height: posHeight(p.pos)});
       g.add(pl.root);
+      g.add(blob(3.4, 0.5));
       const up = {};
-      for (const n of ['pass', 'dribble']) {
+      for (const n of ['pass', 'dribble', 'hold']) {
         const a = pl.mixer.clipAction(kit.upper[n]); a.setEffectiveWeight(0); a.play(); a.timeScale = 1; up[n] = a;
       }
       pl.play('idle', {fade: 0});
@@ -299,12 +336,38 @@ function setupKit(k) {
   S.add(kit.court);
   // the ball is placed by the tracking data, so it lives at the scene root
   S.attach(kit.ball); kit.ball.castShadow = true;
+  S.add(ballBlob);
+  // stands, crowd and roof go on layer 1: the main camera sees them, the floor reflection does not
+  C.layers.enable(1);
+  kit.court.traverse(o => { if (/^(Stands|BackWall|Roof|Scoreboard|ArenaLights|DeckFascia|CourtsideFans)/.test(o.name)) o.layers.set(1); });
+  if (THREE.Reflector && !lowEnd) {
+    const refl = new THREE.Reflector(new THREE.PlaneGeometry(94, 50), {textureWidth: 1024, textureHeight: 512, clipBias: 0.003, shader: FLOOR_REFLECT});
+    refl.rotation.x = -Math.PI / 2; refl.position.y = 0.012; refl.renderOrder = 1;
+    // premultiplied over: floor * (1 - a) + mirror colour
+    Object.assign(refl.material, {transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, depthWrite: false});
+    refl.getRenderTarget().texture.format = THREE.RGBAFormat;
+    const mirror = refl.onBeforeRender, cc = new THREE.Color();
+    refl.onBeforeRender = function (r, s, c) {
+      const bg = s.background, ca = r.getClearAlpha(); r.getClearColor(cc);
+      s.background = null; r.setClearColor(0x000000, 0);
+      mirror.call(this, r, s, c);
+      r.setClearColor(cc, ca); s.background = bg;
+    };
+    S.add(refl); kit.reflector = refl;
+  }
   ballM.visible = false; ballM = kit.ball;
+  kit.bounceT = {};
+  for (const n of ['dribble']) {
+    const tr = kit.clips[n].tracks.find(k => k.name === 'ball.position');
+    let lo = 1e9, at = 0;
+    for (let k = 0; k < tr.times.length; k++) if (tr.values[k*3+1] < lo) { lo = tr.values[k*3+1]; at = tr.times[k]; }
+    kit.bounceT[n] = at;
+  }
   kit.high = [];
   kit.court.traverse(o => { if (/^(Roof|Scoreboard|ArenaLights)/.test(o.name)) kit.high.push(o); });
   // upper-body versions of some clips, layered over running or sliding legs
   kit.upper = {};
-  for (const n of ['pass', 'dribble']) {
+  for (const n of ['pass', 'dribble', 'hold']) {
     const c = kit.clips[n];
     kit.upper[n] = new THREE.AnimationClip(n + '_upper', c.duration, c.tracks.filter(tr => UPPER.test(tr.name)));
   }
@@ -325,8 +388,23 @@ function velocity(i, r) {
   return [(x2 - x1) / dt, (y2 - y1) / dt];
 }
 
+// Position of roster player r at fractional frame tt, smoothed over +-2.5 frames (0.1 s) to take
+// out tracking jitter, which would otherwise make planted feet slide.
+function smoothPos(r, tt) {
+  const c = Math.floor(tt);
+  let sx = 0, sy = 0, sw = 0;
+  for (let m = c - 2; m <= c + 3; m++) {
+    if (m < 0 || m >= N || !contiguous(c, m)) continue;
+    const w = 2.5 - Math.abs(m - tt), k = w > 0 ? slotOf(m, r) : -1;
+    if (k < 0) continue;
+    const [px, py] = framePos(m, k);
+    sx += px * w; sy += py * w; sw += w;
+  }
+  return sw ? [sx / sw, sy / sw] : null;
+}
+
 // --- events found once from the whole game: shots (meta), passes, rebounds -----------------------
-let H, possTeam, events, attack;
+let H, possTeam, events, attack, bounces = [];
 function analyse() {
   // ball handler: nearest player within 3.5 ft while the ball is below 8.5 ft
   H = new Int16Array(N).fill(-1); possTeam = new Int8Array(N).fill(-1);
@@ -342,6 +420,12 @@ function analyse() {
     H[i] = best;
     if (best >= 0) last = roster[best].team;
     possTeam[i] = last;
+  }
+  // dribble bounces: the ball's lowest point near the floor while someone has it
+  bounces = [];
+  for (let i = 1; i < N - 1; i++) {
+    const z = ball[i*3+2];
+    if (z < 140 && z <= ball[(i-1)*3+2] && z < ball[(i+1)*3+2] && (H[i] >= 0 || H[i-1] >= 0 || H[i+1] >= 0)) bounces.push(i);
   }
   // which basket each team attacks in each half, from where its shots went
   const votes = [[[0, 0], [0, 0]], [[0, 0], [0, 0]]];
@@ -405,14 +489,22 @@ function activeEvent(r, tt) {
 
 // --- animation driver ---------------------------------------------------------------------------
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+// Locomotion clips share one stride phase convention (phase 0 = same point of the left foot's
+// cycle), so a change between them keeps the stride phase and the planted foot stays planted.
+const LOCO = new Set(['walk', 'jog', 'sprint', 'backpedal', 'slide_left', 'slide_right']);
 function setClip(st, name, {rate = 1, time = null, fade = 0.2, snap = false} = {}) {
   const pl = st.pl, a = pl.actions[name];
   if (pl.currentName !== name) {
+    const prev = pl.current, prevName = pl.currentName;
     if (snap) {
       for (const k in pl.actions) if (pl.actions[k] !== a) pl.actions[k].stop();
       a.reset().setEffectiveWeight(1).play();
       pl.current = a; pl.currentName = name;
-    } else pl.play(name, {fade});
+    } else {
+      const loco = LOCO.has(name) && LOCO.has(prevName) && prev;
+      pl.play(name, {fade: loco ? 0.15 : fade});
+      if (loco) a.time = (prev.time / prev.getClip().duration) * a.getClip().duration;
+    }
   }
   const cur = pl.current;
   if (time != null) { cur.timeScale = 0; cur.time = Math.max(0, Math.min(cur.getClip().duration - 1e-3, time)); }
@@ -431,15 +523,59 @@ function overlay(st, name, time, dtp, snap) {
 }
 
 function hoopXY(h) { return HOOPS[h]; }
+// Gait with hysteresis: the thresholds to go up a gait sit above those to come back down,
+// so a player near a boundary does not flicker between clips.
+const RATE = {walk: [0.35, 2.0], jog: [0.5, 1.6], sprint: [0.7, 1.4], slide_left: [0.4, 1.8], slide_right: [0.4, 1.8], backpedal: [0.4, 1.8]};
+function pickGait(g, sp) {
+  if (g === 'walk') return sp > 6.3 ? 'jog' : 'walk';
+  if (g === 'jog') return sp < 4.2 ? 'walk' : sp > 12.3 ? 'sprint' : 'jog';
+  if (g === 'sprint') return sp < 10.8 ? 'jog' : 'sprint';
+  return sp < 5 ? 'walk' : sp < 11.5 ? 'jog' : 'sprint';
+}
+// Phase (0..1) of the dribble at game frame tt, from the bounces in the tracking data.
+function dribblePhase(tt) {
+  let lo = 0, hi = bounces.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (bounces[m] <= tt) lo = m + 1; else hi = m; }
+  const b0 = bounces[lo - 1], b1 = bounces[lo];
+  if (b0 == null || b1 == null || b1 - b0 < 7 || b1 - b0 > 26) return null;
+  return (tt - b0) / (b1 - b0);
+}
+
 function drive(r, i, x, y, bx, by, dtp, snap) {
   const st = ST[r], pl = st.pl, C = kit.meta.clips, team = roster[r].team;
   const half = qA[i] <= 2 ? 0 : 1;
-  const [vx, vy] = velocity(i, r);
-  const sp = Math.hypot(vx, vy) / pl.scale;
+  let [vx, vy] = velocity(i, r);
   const ev = activeEvent(r, t);
-  const handler = H[i] === r;
+  const handler = H[i] === r, offense = possTeam[i] === team;
   let dribbling = false;
-  if (handler) for (let k = Math.max(0, i - 14); k <= i; k++) if (ball[k*3+2]/100 < 2.4) { dribbling = true; break; }
+  if (handler) for (let k = Math.max(0, i - 14); k <= Math.min(N - 1, i + 6); k++) if (ball[k*3+2]/100 < 2.4) { dribbling = true; break; }
+
+  // Foot anchoring: while a player's mode is "stand" he stays where he is until the tracked
+  // position drifts 0.5 ft away, then takes a quick shuffle step to catch up, so planted feet
+  // never slide with tracking noise. Moving players follow the data, closing any gap left from
+  // standing within a fraction of a second.
+  const vxd = vx, vyd = vy;           // tracked velocity, for choosing the movement mode
+  if (snap || !st.anc) st.anc = [x, y];
+  {
+    const dx = x - st.anc[0], dy = y - st.anc[1], d = Math.hypot(dx, dy);
+    if (st.mode === 'stand' && !ev) {
+      if (!st.stepping && d > 0.5) st.stepping = true;
+      if (st.stepping && d > 1e-4) {
+        const v = 3.5 * pl.scale, mv = Math.min(d, v * dtp);
+        st.anc[0] += dx / d * mv; st.anc[1] += dy / d * mv;
+        vx = dx / d * v; vy = dy / d * v;
+        if (d - mv < 0.03) st.stepping = false;
+      } else st.stepping = false;
+    } else {
+      st.stepping = false;
+      if (d > 1e-4) { const mv = Math.min(d, (Math.hypot(vx, vy) + 4) * dtp); st.anc[0] += dx / d * mv; st.anc[1] += dy / d * mv; }
+      if (snap) st.anc = [x, y];
+    }
+  }
+  x = st.anc[0]; y = st.anc[1];
+  pm[r].position.set(x - 47, 0, y - 25);
+  const sp = Math.hypot(vx, vy) / pl.scale;
+  st.spf = snap || st.spf == null ? sp : st.spf + (sp - st.spf) * Math.min(1, dtp / 0.3);   // for picking the gait
 
   // what to look at when not simply running forward
   let fx, fy;
@@ -449,53 +585,84 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
   else [fx, fy] = [bx, by];
   const look = Math.atan2(fx - x, fy - y);
 
-  // movement mode from speed and direction of travel relative to where the player looks
-  let mode, yawWant = look, rate = 1;
-  const travel = Math.atan2(vx, vy), rel = wrap(travel - look);
-  if (sp < 1.1) mode = 'stand';
-  else if (sp > 10 || Math.abs(rel) < 0.95) { mode = 'run'; yawWant = travel; }
-  else if (Math.abs(rel) > 2.2 && sp < 8) mode = 'backpedal';
-  else if (sp < 8) mode = rel > 0 ? 'slide_left' : 'slide_right';
-  else { mode = 'run'; yawWant = travel; }
-  if (mode === 'slide_left' || mode === 'slide_right') {
-    // pick the side from travel in the body's own frame (model left is +X at yaw 0)
-    const lx = vx * Math.cos(look) - vy * Math.sin(look);
-    mode = lx > 0 ? 'slide_left' : 'slide_right';
-  }
-  // hysteresis: a new mode must persist for 0.18 s of game time
-  if (snap || mode === st.mode) { st.mode = mode; st.pend = null; }
+  // Movement mode. Defenders keep their eyes on the ball, so they slide and backpedal up to
+  // 8 ft/s; offensive players and the ball handler run facing where they go, and only drift
+  // backwards or sideways slowly. Thresholds are wider for staying in a mode than entering it.
+  const mvx = st.stepping ? vxd : vx, mvy = st.stepping ? vyd : vy, msp = Math.hypot(mvx, mvy) / pl.scale;
+  const travel = Math.atan2(mvx, mvy), ar = Math.abs(wrap(travel - look));
+  const cur = st.mode, def = !offense && !handler;
+  const runAbove = def ? (cur === 'run' ? 7.0 : 8.0) : (cur === 'run' ? 2.5 : 3.5);
+  let mode;
+  if (!(cur && cur !== 'stand' ? msp > 0.8 : msp > 1.4)) mode = 'stand';
+  else if (msp > runAbove || ar < (cur === 'run' ? 1.25 : 0.95)) mode = 'run';
+  else if (ar > (cur === 'backpedal' ? 1.9 : 2.2)) mode = 'backpedal';
+  else mode = mvx * Math.cos(look) - mvy * Math.sin(look) > 0 ? 'slide_left' : 'slide_right';
+  // a new mode must hold for 0.2 s and the current one must have lasted 0.3 s (0.45 s between
+  // two moving modes); shuffle steps start and stop at once
+  st.age = (st.age || 0) + dtp;
+  const minAge = cur !== 'stand' && mode !== 'stand' ? 0.45 : 0.3;
+  if (snap || !cur) { st.mode = mode; st.pend = null; st.age = 0; }
+  else if (mode === cur) st.pend = null;
   else if (st.pend !== mode) { st.pend = mode; st.pendT = 0; }
-  else if ((st.pendT += dtp) > 0.18) { st.mode = mode; st.pend = null; }
+  else if ((st.pendT += dtp) > 0.2 && st.age > minAge) { st.mode = mode; st.pend = null; st.age = 0; }
   mode = st.mode;
-  yawWant = mode === 'run' && (!ev || (ev.clip === 'pass' && sp >= 5)) ? travel : look;
+  // a shuffle step plays the matching step clip while the mode itself stays 'stand'
+  const sRel = wrap(Math.atan2(vx, vy) - st.yaw);
+  const stepMode = st.stepping ? (Math.abs(sRel) < 0.95 ? 'walk' : Math.abs(sRel) > 2.2 ? 'backpedal' : vx * Math.cos(st.yaw) - vy * Math.sin(st.yaw) > 0 ? 'slide_left' : 'slide_right') : null;
+  st.gaitAge = (st.gaitAge || 0) + dtp;
+  let g = pickGait(snap ? null : st.gait, st.spf);
+  // the filtered speed lags hard accelerations: if the current gait cannot reach the real speed
+  // within its playback-rate range, change now
+  const outOfRange = st.gait && (sp > C[st.gait].speed * RATE[st.gait][1] || sp < C[st.gait].speed * RATE[st.gait][0] * 0.8);
+  if (outOfRange) g = pickGait(null, sp);
+  if (snap || !st.gait || (g !== st.gait && (st.gaitAge > 0.4 || outOfRange))) { if (g !== st.gait) st.gaitAge = 0; st.gait = g; }
 
-  let clip, oName = null, oTime = null, time = null;
+  const dph = dribbling ? dribblePhase(t) : null;
+  const dribbleTime = dph == null ? null : (kit.bounceT.dribble + dph * C.dribble.duration) % C.dribble.duration;
+  let clip, oName = null, oTime = null, time = null, rate = 1;
   if (ev && (ev.clip !== 'pass' || sp < 5)) {
     clip = ev.clip; time = (t - ev.start) / FPS;
   } else {
-    if (mode === 'stand') {
-      if (handler) clip = dribbling ? 'dribble' : 'hold';
+    if (stepMode && !(handler && dribbling)) {
+      clip = stepMode;
+      rate = Math.max(RATE[clip][0], Math.min(RATE[clip][1], sp / C[clip].speed));
+      if (handler) oName = 'hold';
+    } else if (mode === 'stand') {
+      if (handler) { clip = dribbling ? 'dribble' : 'hold'; if (dribbling) time = dribbleTime; }
       else {
-        const offense = possTeam[i] === team;
         const [hx, hy] = hoopXY(attack[1 - team][half]);       // the basket this player defends
         clip = !offense && Math.hypot(x - hx, y - hy) < 30 ? 'defense' : 'idle';
       }
-    } else if (mode === 'run') {
-      clip = sp < 5 ? 'walk' : sp < 11.5 ? 'jog' : 'sprint';
-      if (handler && dribbling && clip === 'jog') clip = 'dribble_run';
-      else if (handler && dribbling) oName = 'dribble';
-      rate = Math.max(0.6, Math.min(1.7, sp / C[clip].speed));
     } else {
-      clip = mode;
-      rate = Math.max(0.6, Math.min(1.8, sp / C[clip].speed));
-      if (handler && dribbling) oName = 'dribble';
+      clip = mode === 'run' ? st.gait : mode;
+      const [lo, hi] = RATE[clip];
+      rate = Math.max(lo, Math.min(hi, sp / C[clip].speed));
+      // the legs keep the gait; the arms dribble in step with the real bounces, or hold the ball
+      if (handler) { oName = dribbling ? 'dribble' : 'hold'; if (dribbling) oTime = dribbleTime; }
     }
     if (ev) { oName = ev.clip; oTime = (t - ev.start) / FPS; }   // pass while moving
   }
-  setClip(st, clip, {rate, time, snap, fade: time != null ? 0.12 : 0.22});
+  setClip(st, clip, {rate, time, snap, fade: stepMode || st.lastStep ? 0.1 : time != null && clip !== 'dribble' ? 0.12 : 0.22});
+  st.lastStep = !!stepMode;
   overlay(st, oName, oTime, dtp, snap);
 
-  st.yaw = snap ? yawWant : st.yaw + wrap(yawWant - st.yaw) * Math.min(1, dtp * 9);
+  // Facing. Each movement clip travels in a fixed direction relative to the body (forward,
+  // sideways, backwards), so the body is turned to make that direction the real direction of
+  // travel; otherwise the planted foot would be dragged sideways. Standing players keep their
+  // feet planted until the target drifts more than 35 degrees, then turn at a walking pace.
+  const tr = Math.atan2(vx, vy);
+  const OFF = {run: 0, walk: 0, jog: 0, sprint: 0, slide_left: -Math.PI / 2, slide_right: Math.PI / 2, backpedal: Math.PI};
+  const moveClip = ev && clip === ev.clip ? null : stepMode || (mode !== 'stand' ? clip : null);
+  const yawWant = moveClip && OFF[moveClip] != null && !st.stepping ? tr + OFF[moveClip] : look;
+  if (snap) { st.yaw = yawWant; st.turning = false; }
+  else {
+    let d = wrap(yawWant - st.yaw);
+    if (!moveClip && !ev) {
+      if (st.turning || Math.abs(d) > 0.6) st.turning = Math.abs(d) > 0.05; else d = 0;
+    } else st.turning = false;
+    const step = d * Math.min(1, dtp * (moveClip ? 16 : 8)), cap = (moveClip ? 12 : 3.5) * dtp;
+    st.yaw += Math.sign(step) * Math.min(Math.abs(step), cap);
+  }
   pl.root.rotation.y = st.yaw;
 }
 
@@ -531,9 +698,10 @@ const fmt = ds => { const s = ds/10, m = Math.floor(s/60); return m + ':' + Stri
 const fmtSc = v => v === 65535 ? '—' : (v/10 < 10 ? (v/10).toFixed(1) : String(Math.floor(v/10)));
 
 let lastLineupKey = '', handler = -1, lastShotIdx = -2, lastT = -1, bw = 0, bwOwner = -1;
-const tmpV = new THREE.Vector3();
+const tmpV = new THREE.Vector3(), lastDataBall = new THREE.Vector3(), ballTgt = new THREE.Vector3(), ballOff = new THREE.Vector3();
+let ballSrc = 'data';
 
-function render(now, dt) {
+function render(now, dt, draw = true) {
   const i = Math.max(0, Math.min(N - 1, Math.floor(t)));
   const j = Math.min(N - 1, i + 1);
   const f = (qA[i] === qA[j] && Math.abs(gcA[i] - gcA[j]) < 5) ? t - i : 0;
@@ -541,6 +709,7 @@ function render(now, dt) {
   const bx = (ball[bi] + (ball[bj]-ball[bi])*f)/100, by = (ball[bi+1] + (ball[bj+1]-ball[bi+1])*f)/100, bz = (ball[bi+2] + (ball[bj+2]-ball[bi+2])*f)/100;
   const ballR = kit ? 0.39 : 0.6;
   const dataBall = new THREE.Vector3(bx - 47, Math.max(ballR, bz), by - 25);
+  lastDataBall.copy(dataBall);
 
   // game seconds that passed since the last frame; a jump (scrub, skip) snaps poses instead
   const jump = Math.abs(t - lastT) > 12 || lastT < 0;
@@ -555,6 +724,7 @@ function render(now, dt) {
     on.add(r);
     let [x, y] = framePos(i, k);
     if (f) for (let m = 0; m < 10; m++) if (pid[j*10+m] === r) { const [x2, y2] = framePos(j, m); x += (x2-x)*f; y += (y2-y)*f; break; }
+    if (kit) { const sm = smoothPos(r, t); if (sm) [x, y] = sm; }
     if (kit && !pm[r].visible) ST[r].mode = null;
     pm[r].position.set(x - 47, 0, y - 25); pm[r].visible = true;
     if (kit) drive(r, i, x, y, bx, by, dtp, snap || ST[r].mode === null);
@@ -564,17 +734,34 @@ function render(now, dt) {
 
   if (kit) {
     for (const r of on) ST[r].pl.update(dtp);
-    // the ball sits in the hands while a clip holds it near where the data has it
-    let owner = -1;
+    // Where the ball is drawn: in the hands while a clip holds it near where the data has it;
+    // beside the dribbling hand at the tracked height while dribbling; otherwise exactly at the
+    // tracked position. Changing between these keeps the old position as an offset that fades
+    // out in about a quarter second, so the ball never jumps.
+    let owner = -1, src = 'data';
     for (const r of on) { const ev = activeEvent(r, t); if (ev && ev.clip !== 'rebound' && t < ev.at) owner = r; }
     if (owner < 0 && H[i] >= 0 && on.has(H[i])) owner = H[i];
-    let want = 0;
-    if (owner >= 0) pm[owner].updateMatrixWorld(true);
-    if (owner >= 0 && ST[owner].pl.ballInHand(tmpV) && tmpV.distanceTo(dataBall) < 4.5) want = 1;
-    if (owner !== bwOwner) { if (!snap && want) bw = 0; bwOwner = owner; }
-    bw = snap ? want : bw + (want - bw) * Math.min(1, dtp * 10);
-    ballM.position.copy(dataBall);
-    if (bw > 0.001 && owner >= 0 && ST[owner].pl.ballInHand(tmpV)) ballM.position.lerp(tmpV, bw);
+    ballTgt.copy(dataBall);
+    if (owner >= 0) {
+      const st = ST[owner];
+      pm[owner].updateMatrixWorld(true);
+      if (st.pl.ballInHand(tmpV) && tmpV.distanceTo(dataBall) < 4.5) {
+        const dribbling = st.pl.currentName === 'dribble' || (st.oName === 'dribble' && st.ow > 15);
+        if (dribbling) { ballTgt.set(tmpV.x, dataBall.y, tmpV.z); src = 'dribble' + owner; }
+        else { ballTgt.copy(tmpV); src = 'hand' + owner; }
+      }
+    }
+    if (snap) ballOff.set(0, 0, 0);
+    else if (src !== ballSrc) ballOff.copy(ballM.position).sub(ballTgt);
+    ballSrc = src; bw = src === 'data' ? 0 : 1;
+    ballOff.multiplyScalar(Math.exp(-dtp * 9));
+    ballM.position.copy(ballTgt).add(ballOff);
+    ballM.position.y = Math.max(ballR, ballM.position.y);
+    // contact shadow under the ball: tighter and darker as it nears the floor
+    const hgt = ballM.position.y;
+    ballBlob.position.set(ballM.position.x, 0.03, ballM.position.z);
+    ballBlob.scale.setScalar(0.9 + hgt * 0.12);
+    ballBlob.material.opacity = 0.55 * Math.max(0, 1 - hgt / 12);
     // roof, scoreboard and lights hide when the camera is above them
     const high = C.position.y > 44;
     kit.high.forEach(o => { o.visible = !high; });
@@ -586,6 +773,7 @@ function render(now, dt) {
     trailGeo.attributes.position.needsUpdate = true;
   }
   trail.visible = trailOn;
+  if (!draw) return;
 
   if (tween) {
     const k = Math.min(1, (now - tween.s)/900), e = k < .5 ? 2*k*k : 1 - (-2*k+2)**2/2;
@@ -708,7 +896,10 @@ async function getBytes(url) {
     t = Math.max(0, (meta.shots[0]?.f ?? 0) - 160);
     $('load').remove();
     cv.setAttribute('aria-label', `3D court replaying ${meta.visitor.name} at ${meta.home.name}, ${N} tracking frames`);
-    window.REPLAY = {get t() { return t; }, set t(v) { t = v; }, setPlay, get events() { return events; }, get N() { return N; }, S, C, ctl, ST, pm};
+    // test hooks: step(dt) advances the game without drawing, for measuring the animation
+    window.REPLAY = {kit, R, get t() { return t; }, set t(v) { t = v; }, setPlay, get events() { return events; }, get N() { return N; }, S, C, ctl, ST, pm,
+      get ball() { return ballM; }, get ballSrc() { return ballSrc; }, dataBall: lastDataBall, get H() { return H; }, get bw() { return bw; }, roster, meta,
+      step(dt) { playing = true; t = Math.min(N - 1, t + dt * FPS); render(performance.now(), dt, false); }};
     const h = window.claude?.hot;
     if (h) { h.snapshot?.(() => ({t, speed})); h.ready?.(d => { if (d && typeof d.t === 'number') { t = d.t; speed = d.speed || 1; $('speed').value = String(speed); } }); }
     if (!reduce) setPlay(true);

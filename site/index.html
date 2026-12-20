@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D tracking replay</title>
+<meta name="claude:search" content="A 3D replay of a full NBA game, Cavaliers at Warriors on Christmas 2015, built from player-tracking data: all ten players and the ball move on a 3D court at 25 frames per second. Play, scrub, change speed, jump to any detected shot attempt, orbit the camera or follow the ball or one player. Like a broadcast virtual replay or a game cast with player movement.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=Barlow:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b0e15;--panel:#131824;--line:#252d3d;--ink:#eef1f6;--mute:#9aa4b6;--gsw:#1D428A;--gsw2:#FFC72C;--cle:#860038;--cle2:#FDBB30;--acc:#FF8A3D}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.num{font-family:"Barlow Condensed",Barlow,sans-serif}
+button,select{font:500 15px Barlow,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
+button:hover{border-color:#3b4660}button[aria-pressed=true]{background:#2a3247;border-color:var(--acc)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:8px 24px;padding:18px clamp(16px,3vw,32px) 12px;max-width:1400px;margin:0 auto}
+header h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;margin:0;font-weight:700}
+header p{margin:4px 0 0;color:var(--mute);font-size:15px;max-width:70ch}
+.teams{display:flex;gap:10px;font:700 22px "Barlow Condensed",sans-serif}
+.tm{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:8px}
+.tm.c{background:var(--cle);color:var(--cle2)}.tm.g{background:var(--gsw);color:var(--gsw2)}
+</style>
+<header>
+  <div>
+    <h1>Every player, every frame: Cavaliers at Warriors</h1>
+    <p>Full-game replay from SportVU optical tracking (Dec 25, 2015). The ball and all ten players, 25 times a second, on a 3D court.</p>
+  </div>
+  <div class="teams"><span class="tm c">CLE</span><span class="tm g">GSW</span></div>
+</header>
+
+<style>
+.stage{position:relative;max-width:1400px;margin:0 auto;padding:0 clamp(0px,3vw,32px)}
+#view{position:relative;height:min(62vh,640px);min-height:340px;border-radius:14px;overflow:hidden;background:#06080d;touch-action:none}
+#view canvas{display:block;width:100%;height:100%}
+.board{position:absolute;top:12px;left:12px;display:flex;gap:2px;font-family:"Barlow Condensed",sans-serif;pointer-events:none}
+.board div{background:rgba(8,10,16,.82);padding:4px 12px;text-align:center}
+.board div:first-child{border-radius:8px 0 0 8px}.board div:last-child{border-radius:0 8px 8px 0}
+.board b{display:block;font-size:26px;line-height:1.1;font-weight:700}.board small{font-size:13px;color:var(--mute)}
+#sc b{color:var(--acc)}
+.cams{position:absolute;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;max-width:60%}
+.cams button{background:rgba(8,10,16,.82);min-height:36px;padding:0 10px;font-size:14px}
+#handler{position:absolute;left:12px;bottom:12px;background:rgba(8,10,16,.82);border-radius:8px;padding:6px 12px;font-size:15px;pointer-events:none}
+#load{position:absolute;inset:0;display:grid;place-items:center;background:#06080d;color:var(--mute);font-size:16px}
+#load .bar{width:min(320px,70vw);height:6px;background:var(--line);border-radius:3px;margin-top:10px;overflow:hidden}#load i{display:block;height:100%;width:0;background:var(--acc)}
+</style>
+<section class="stage" aria-label="3D replay">
+  <div id="view">
+    <canvas id="cv" role="img" aria-label="3D court with players and ball"></canvas>
+    <div class="board" aria-live="off"><div><small>Qtr</small><b id="qt">1</b></div><div><small>Clock</small><b id="gc">12:00</b></div><div id="sc"><small>Shot</small><b id="scv">24</b></div></div>
+    <div class="cams" role="group" aria-label="Camera">
+      <button data-cam="broadcast" aria-pressed="true">Broadcast</button>
+      <button data-cam="overhead" aria-pressed="false">Overhead</button>
+      <button data-cam="baseline" aria-pressed="false">Baseline</button>
+      <button data-cam="ball" aria-pressed="false">Follow ball</button>
+    </div>
+    <div id="handler">Ball: —</div>
+    <div id="load"><div>Loading tracking data <span id="lb">0 MB</span><div class="bar"><i id="lbar"></i></div></div></div>
+  </div>
+</section>
+
+<style>
+.ctrl{max-width:1400px;margin:0 auto;padding:12px clamp(16px,3vw,32px) 0;display:grid;gap:10px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#play{min-width:96px;background:var(--acc);color:#1a0d02;border-color:var(--acc)}
+.tl{position:relative;height:44px}
+.tl input{position:absolute;inset:0;width:100%;margin:0;opacity:0;cursor:pointer;height:44px}
+.track{position:absolute;left:0;right:0;top:18px;height:8px;background:var(--line);border-radius:4px;pointer-events:none}
+#fill{position:absolute;left:0;top:0;bottom:0;background:#4a5570;border-radius:4px}
+#knob{position:absolute;top:-6px;width:20px;height:20px;margin-left:-10px;border-radius:50%;background:var(--ink);border:3px solid var(--acc)}
+.tick{position:absolute;top:30px;width:2px;height:8px;border-radius:1px}
+.qmark{position:absolute;top:0;font:500 13px Barlow;color:var(--mute);transform:translateX(-50%)}
+.tl:has(input:focus-visible) #knob{outline:2px solid var(--acc);outline-offset:2px}
+.sp{margin-left:auto;display:flex;gap:8px;align-items:center;color:var(--mute);font-size:15px}
+</style>
+<section class="ctrl" aria-label="Playback">
+  <div class="tl">
+    <div class="track"><div id="fill"></div><div id="knob"></div></div>
+    <div id="ticks"></div>
+    <label for="scrub" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Game time</label>
+    <input id="scrub" type="range" min="0" max="1" value="0" step="1">
+  </div>
+  <div class="row">
+    <button id="play">Play</button>
+    <button id="back" aria-label="Back 5 seconds">−5s</button>
+    <button id="fwd" aria-label="Forward 5 seconds">+5s</button>
+    <button data-q="1">Q1</button><button data-q="2">Q2</button><button data-q="3">Q3</button><button data-q="4">Q4</button>
+    <span class="sp"><label for="speed">Speed</label>
+      <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      <button id="trail" aria-pressed="true">Ball trail</button></span>
+  </div>
+</section>
+
+<style>
+.below{max-width:1400px;margin:0 auto;padding:20px clamp(16px,3vw,32px) 40px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px}
+.card{background:var(--panel);border-radius:14px;padding:16px 18px}
+.card h2{margin:0 0 4px;font-size:24px;font-weight:700;line-height:1.1}
+.card .sub{margin:0 0 10px;color:var(--mute);font-size:14px}
+.lu{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:4px}
+.lu button{width:100%;display:flex;align-items:center;gap:10px;text-align:left;background:transparent;border-color:transparent;padding:0 8px}
+.lu button[aria-pressed=true]{border-color:var(--acc);background:#1d2333}
+.jn{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:50%;font:700 15px "Barlow Condensed";flex:none}
+.has{margin-left:auto;color:var(--acc);font-size:13px}
+#shots{max-height:420px;overflow-y:auto;display:grid;gap:2px;margin:0;padding:0;list-style:none}
+#shots button{width:100%;display:grid;grid-template-columns:3.2em 3.6em 1fr auto;gap:8px;text-align:left;background:transparent;border-color:transparent;min-height:40px;font-size:15px}
+#shots button:hover{background:#1d2333}#shots .now{background:#262e42}
+#shots .d{color:var(--mute)}
+.note{color:var(--mute);font-size:14px;margin:8px 0 0}
+.note a{color:var(--ink)}
+</style>
+<section class="below">
+  <div class="card">
+    <h2>On the floor</h2>
+    <p class="sub">Click a player to ride the camera with them.</p>
+    <div id="lineups"></div>
+  </div>
+  <div class="card">
+    <h2>Shot attempts</h2>
+    <p class="sub" id="shotsub">Found from the ball's flight: apex above 11 ft, then at the rim. Shooter is the nearest player at release.</p>
+    <ul id="shots"></ul>
+  </div>
+  <div class="card">
+    <h2>Live feed vs. tracking</h2>
+    <p class="sub">What changes between a game cast and this replay.</p>
+    <div id="cmp"></div>
+    <p class="note">Tracking data: 2015–16 SportVU logs from the public <a href="https://github.com/linouk23/NBA-Player-Movements">NBA-Player-Movements</a> repository. The file has no play-by-play text, so the score isn't shown and shot makes aren't marked.</p>
+  </div>
+</section>
+<style>
+.cr{display:grid;grid-template-columns:7.5em 1fr;gap:4px 12px;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
+.cr b{font-weight:500}.cr span{color:var(--mute)}
+</style>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const TEAM = [{c:'#1D428A',c2:'#FFC72C',abbr:'GSW'},{c:'#860038',c2:'#FDBB30',abbr:'CLE'}];
+const HOOPS = [[5.25,25],[88.75,25]];
+
+$('cmp').innerHTML = [
+  ['Source','ESPN / NBA play-by-play','Optical tracking (SportVU, now Hawk-Eye)'],
+  ['Rate','One row per event','25 frames a second'],
+  ['Ball','Shot spot (x, y) only','x, y and height, every frame'],
+  ['Players','Who took the shot','All ten positions, every frame'],
+  ['Access','Public, seconds behind live','Teams and partners live; public only historically']
+].map(r => `<div class="cr"><b>${r[0]}</b><div>${r[1]}<br><span>${r[2]}</span></div></div>`).join('') +
+ '<p class="note">Top line in each row: the public game cast. Grey line: tracking data, which is what drives this page.</p>';
+
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let N=0, ball, pxy, gcA, scA, pid, qA, meta, roster;
+let t = 0, playing = false, speed = 1, cam = 'broadcast', followP = -1, trailOn = true;
+
+const view = $('view'), cv = $('cv');
+const R = new THREE.WebGLRenderer({canvas: cv, antialias: true});
+R.setPixelRatio(Math.min(devicePixelRatio, 2));
+R.shadowMap.enabled = true;
+const S = new THREE.Scene();
+S.background = new THREE.Color(0x06080d);
+S.fog = new THREE.Fog(0x06080d, 120, 260);
+const C = new THREE.PerspectiveCamera(40, 1, 0.5, 600);
+const ctl = new THREE.OrbitControls(C, cv);
+ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.49; ctl.minDistance = 8; ctl.maxDistance = 220;
+ctl.target.set(0, 3, 0);
+
+S.add(new THREE.HemisphereLight(0xdfe6ff, 0x2a1d10, 0.75));
+const sun = new THREE.DirectionalLight(0xffffff, 0.75);
+sun.position.set(-20, 70, 30); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, {left:-55, right:55, top:35, bottom:-35, near:10, far:160});
+S.add(sun);
+
+const P = (x, y) => [x - 47, y - 25];
+{
+  const cw = document.createElement('canvas'); cw.width = 2048; cw.height = 1100;
+  const g = cw.getContext('2d');
+  g.fillStyle = '#c99a62'; g.fillRect(0, 0, cw.width, cw.height);
+  for (let y = 0; y < cw.height; y += 11) for (let x = -Math.random()*300; x < cw.width; x += 180 + Math.random()*220) {
+    const l = 52 + Math.random()*10; g.fillStyle = `hsl(31,48%,${l}%)`; g.fillRect(x, y, 400, 10);
+  }
+  const tex = new THREE.CanvasTexture(cw); tex.anisotropy = 8;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(94, 50), new THREE.MeshLambertMaterial({map: tex}));
+  floor.rotation.x = -Math.PI/2; floor.receiveShadow = true; S.add(floor);
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(130, 80), new THREE.MeshLambertMaterial({color: 0x1D2C55}));
+  apron.rotation.x = -Math.PI/2; apron.position.y = -0.02; apron.receiveShadow = true; S.add(apron);
+  for (const s of [-1, 1]) {
+    const pt = new THREE.Mesh(new THREE.PlaneGeometry(19, 16), new THREE.MeshLambertMaterial({color: 0x1D428A}));
+    pt.rotation.x = -Math.PI/2; pt.position.set(s*(47-9.5), 0.01, 0); pt.receiveShadow = true; S.add(pt);
+  }
+  const cc = new THREE.Mesh(new THREE.CircleGeometry(6, 48), new THREE.MeshLambertMaterial({color: 0x1D428A}));
+  cc.rotation.x = -Math.PI/2; cc.position.y = 0.01; S.add(cc);
+  const segs = [];
+  const poly = pts => { for (let i = 0; i < pts.length - 1; i++) segs.push(...pts[i], ...pts[i+1]); };
+  const arc = (cx, cy, r, a0, a1, n = 48) => { const o = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1-a0)*i/n; o.push(P(cx + r*Math.cos(a), cy + r*Math.sin(a))); } return o; };
+  poly([P(0,0),P(94,0),P(94,50),P(0,50),P(0,0)]); poly([P(47,0),P(47,50)]);
+  poly(arc(47,25,6,0,Math.PI*2)); poly(arc(47,25,2,0,Math.PI*2));
+  for (const [hx, side] of [[5.25,1],[88.75,-1]]) {
+    const b = side > 0 ? 0 : 94, fx = b + side*19;
+    poly([P(b,17),P(fx,17),P(fx,33),P(b,33)]);
+    poly(arc(fx,25,6,0,Math.PI*2));
+    poly(arc(hx,25,4,-Math.PI/2,Math.PI/2).map(p => side > 0 ? p : [2*(hx-47) - p[0], p[1]]));
+    const a = Math.asin(22/23.75), sx = hx + side*23.75*Math.cos(a);
+    poly([P(b,3),P(sx,3)]); poly([P(b,47),P(sx,47)]);
+    const pts = arc(hx,25,23.75,-a,a,64).map(p => side > 0 ? p : [2*(hx-47) - p[0], p[1]]);
+    poly(pts);
+  }
+  const v = []; for (let i = 0; i < segs.length; i += 2) v.push(segs[i], 0.03, segs[i+1]);
+  const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+  S.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({color: 0xffffff})));
+
+  const glass = new THREE.MeshLambertMaterial({color: 0xffffff, transparent: true, opacity: 0.35});
+  const steel = new THREE.MeshLambertMaterial({color: 0x30384a});
+  for (const [hx] of HOOPS) {
+    const s = hx < 47 ? -1 : 1, x = hx - 47;
+    const bb = new THREE.Mesh(new THREE.BoxGeometry(0.15, 3.5, 6), glass); bb.position.set(x + s*1.25, 11.25, 0); S.add(bb);
+    const fr = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.5, 2), new THREE.MeshBasicMaterial({color: 0xffffff, wireframe: true})); fr.position.set(x + s*1.2, 10.6, 0); S.add(fr);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.06, 8, 32), new THREE.MeshLambertMaterial({color: 0xff5a1f})); rim.rotation.x = Math.PI/2; rim.position.set(x, 10, 0); S.add(rim);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(5, 0.4, 0.4), steel); arm.position.set(x + s*3.8, 11, 0); S.add(arm);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.6, 11, 0.6), steel); post.position.set(x + s*6.2, 5.5, 0); post.castShadow = true; S.add(post);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(3, 2, 4), steel); base.position.set(x + s*7, 1, 0); S.add(base);
+  }
+}
+
+const bodyGeo = new THREE.CylinderGeometry(0.95, 0.8, 5.4, 20), headGeo = new THREE.SphereGeometry(0.55, 16, 12);
+const ringGeo = new THREE.RingGeometry(1.5, 1.9, 40);
+const mats = TEAM.map(T => new THREE.MeshLambertMaterial({color: T.c}));
+const headMat = new THREE.MeshLambertMaterial({color: 0x2b2f38});
+const ringMat = new THREE.MeshBasicMaterial({color: 0xFF8A3D, side: THREE.DoubleSide});
+function numSprite(txt, T) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = T.c; g.beginPath(); g.arc(64, 64, 58, 0, 7); g.fill();
+  g.lineWidth = 6; g.strokeStyle = T.c2; g.stroke();
+  g.fillStyle = T.c2; g.font = '700 68px "Barlow Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(txt, 64, 68);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(c), depthTest: false}));
+  sp.scale.set(2.4, 2.4, 1); sp.renderOrder = 5; return sp;
+}
+const pm = [];
+function buildPlayers() {
+  roster.forEach((p, i) => {
+    const T = TEAM[p.team], g = new THREE.Group();
+    const b = new THREE.Mesh(bodyGeo, mats[p.team]); b.position.y = 2.7; b.castShadow = true; g.add(b);
+    const h = new THREE.Mesh(headGeo, headMat); h.position.y = 5.95; h.castShadow = true; g.add(h);
+    const s = numSprite(p.jersey, T); s.position.y = 8.1; g.add(s);
+    const r = new THREE.Mesh(ringGeo, ringMat); r.rotation.x = -Math.PI/2; r.position.y = 0.05; r.visible = false; g.add(r);
+    g.visible = false; g.userData.ring = r; S.add(g); pm[i] = g;
+  });
+}
+const ballM = new THREE.Mesh(new THREE.SphereGeometry(0.62, 20, 14), new THREE.MeshLambertMaterial({color: 0xe0661b, emissive: 0x3a1200}));
+ballM.castShadow = true; S.add(ballM);
+const TL = 30, trailPos = new Float32Array(TL*3);
+const trailGeo = new THREE.BufferGeometry(); trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color: 0xFF8A3D, transparent: true, opacity: 0.85})); S.add(trail);
+
+const CAMS = {
+  broadcast: {p: [0, 34, 78], t: [0, 2, 0]},
+  overhead: {p: [0, 120, 0.1], t: [0, 0, 0]},
+  baseline: {p: [-66, 18, 0], t: [10, 4, 0]}
+};
+let tween = null;
+function setCam(name) {
+  cam = name; followP = -1; markLineup();
+  document.querySelectorAll('[data-cam]').forEach(b => b.setAttribute('aria-pressed', b.dataset.cam === name));
+  if (CAMS[name]) flyTo(CAMS[name].p, CAMS[name].t);
+}
+function flyTo(p, tg) {
+  const to = {p: new THREE.Vector3(...p), t: new THREE.Vector3(...tg)};
+  if (reduce) { C.position.copy(to.p); ctl.target.copy(to.t); return; }
+  tween = {from: {p: C.position.clone(), t: ctl.target.clone()}, to, s: performance.now()};
+}
+document.querySelectorAll('[data-cam]').forEach(b => b.onclick = () => setCam(b.dataset.cam));
+
+function size() { const w = view.clientWidth, h = view.clientHeight; R.setSize(w, h, false); C.aspect = w/h; C.updateProjectionMatrix(); }
+const ro = new ResizeObserver(size); ro.observe(view); size();
+C.position.set(...CAMS.broadcast.p);
+
+const fmt = ds => { const s = ds/10, m = Math.floor(s/60); return m + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
+const fmtSc = v => v === 65535 ? '—' : (v/10 < 10 ? (v/10).toFixed(1) : String(Math.floor(v/10)));
+
+function framePos(i, k) { return [pxy[(i*10+k)*2]/100, pxy[(i*10+k)*2+1]/100]; }
+let lastLineupKey = '', handler = -1, lastShotIdx = -2;
+
+function render(now) {
+  const i = Math.max(0, Math.min(N - 1, Math.floor(t)));
+  const j = Math.min(N - 1, i + 1);
+  const f = (qA[i] === qA[j] && Math.abs(gcA[i] - gcA[j]) < 5) ? t - i : 0;
+  const bi = i*3, bj = j*3;
+  const bx = (ball[bi] + (ball[bj]-ball[bi])*f)/100, by = (ball[bi+1] + (ball[bj+1]-ball[bi+1])*f)/100, bz = (ball[bi+2] + (ball[bj+2]-ball[bi+2])*f)/100;
+  ballM.position.set(bx - 47, Math.max(0.6, bz), by - 25);
+
+  const on = new Set();
+  let best = -1, bd = 3.5;
+  for (let k = 0; k < 10; k++) {
+    const r = pid[i*10+k]; if (r === 255) continue;
+    on.add(r);
+    let [x, y] = framePos(i, k);
+    if (f) for (let m = 0; m < 10; m++) if (pid[j*10+m] === r) { const [x2, y2] = framePos(j, m); x += (x2-x)*f; y += (y2-y)*f; break; }
+    pm[r].position.set(x - 47, 0, y - 25); pm[r].visible = true;
+    const d = Math.hypot(x - bx, y - by); if (bz < 8.5 && d < bd) { bd = d; best = r; }
+  }
+  pm.forEach((g, r) => { if (!on.has(r)) g.visible = false; g.userData.ring.visible = r === followP; });
+
+  if (trailOn) {
+    for (let k = 0; k < TL; k++) { const s = Math.max(0, i - (TL-1-k)) * 3; trailPos[k*3] = ball[s]/100 - 47; trailPos[k*3+1] = Math.max(0.6, ball[s+2]/100); trailPos[k*3+2] = ball[s+1]/100 - 25; }
+    trailPos[(TL-1)*3] = ballM.position.x; trailPos[(TL-1)*3+1] = ballM.position.y; trailPos[(TL-1)*3+2] = ballM.position.z;
+    trailGeo.attributes.position.needsUpdate = true;
+  }
+  trail.visible = trailOn;
+
+  if (tween) {
+    const k = Math.min(1, (now - tween.s)/900), e = k < .5 ? 2*k*k : 1 - (-2*k+2)**2/2;
+    C.position.lerpVectors(tween.from.p, tween.to.p, e); ctl.target.lerpVectors(tween.from.t, tween.to.t, e);
+    if (k >= 1) tween = null;
+  } else if (cam === 'ball' || followP >= 0) {
+    const tgt = followP >= 0 ? pm[followP].position.clone().setY(3) : ballM.position.clone().setY(Math.min(ballM.position.y, 6));
+    const d = tgt.clone().sub(ctl.target).multiplyScalar(0.08);
+    ctl.target.add(d); C.position.add(d);
+  }
+  ctl.update();
+  R.render(S, C);
+
+  $('qt').textContent = qA[i] > 4 ? 'OT' : qA[i];
+  $('gc').textContent = fmt(gcA[i]);
+  $('scv').textContent = fmtSc(scA[i]);
+  if (best !== handler) { handler = best; $('handler').textContent = 'Ball: ' + (best >= 0 ? `#${roster[best].jersey} ${roster[best].first} ${roster[best].last}` : 'in the air / loose'); markLineup(); }
+  const key = [...on].sort((a,b)=>a-b).join(',');
+  if (key !== lastLineupKey) { lastLineupKey = key; drawLineups(on); }
+  syncScrub(i);
+}
+
+function drawLineups(on) {
+  $('lineups').innerHTML = [0, 1].map(team => {
+    const ps = [...on].filter(r => roster[r].team === team);
+    return `<ul class="lu" aria-label="${TEAM[team].abbr}">` + ps.map(r => { const p = roster[r], T = TEAM[team];
+      return `<li><button data-p="${r}" aria-pressed="${r === followP}"><span class="jn" style="background:${T.c};color:${T.c2}">${esc(p.jersey)}</span>${esc(p.first)} ${esc(p.last)} <span class="d" style="color:var(--mute);font-size:14px">${esc(p.pos)}</span><span class="has">${r === handler ? 'ball' : ''}</span></button></li>`; }).join('') + '</ul>';
+  }).join('');
+}
+function markLineup() {
+  document.querySelectorAll('#lineups [data-p]').forEach(b => { const r = +b.dataset.p; b.setAttribute('aria-pressed', r === followP); b.querySelector('.has').textContent = r === handler ? 'ball' : ''; });
+}
+$('lineups').addEventListener('click', e => {
+  const b = e.target.closest('[data-p]'); if (!b) return;
+  const r = +b.dataset.p;
+  if (followP === r) { followP = -1; setCam('broadcast'); return; }
+  followP = r; cam = 'player';
+  document.querySelectorAll('[data-cam]').forEach(x => x.setAttribute('aria-pressed', 'false'));
+  const p = pm[r].position; flyTo([p.x, 26, p.z + 40], [p.x, 3, p.z]);
+  markLineup();
+});
+
+const scrub = $('scrub');
+function syncScrub(i) {
+  if (document.activeElement !== scrub || playing) scrub.value = i;
+  const pc = 100 * i / (N - 1);
+  $('fill').style.width = pc + '%'; $('knob').style.left = pc + '%';
+  let si = -1; for (let k = 0; k < meta.shots.length; k++) if (meta.shots[k].f <= i) si = k; else break;
+  if (si !== lastShotIdx) { const ol = $('shots'); ol.querySelector('.now')?.classList.remove('now'); if (si >= 0) ol.children[si]?.firstChild.classList.add('now'); lastShotIdx = si; }
+}
+scrub.addEventListener('input', () => { t = +scrub.value; });
+
+function setPlay(p) { playing = p; $('play').textContent = p ? 'Pause' : 'Play'; }
+$('play').onclick = () => setPlay(!playing);
+$('back').onclick = () => { t = Math.max(0, t - 125); };
+$('fwd').onclick = () => { t = Math.min(N - 1, t + 125); };
+document.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { t = meta.quarterStart[b.dataset.q] ?? 0; });
+$('speed').onchange = e => { speed = +e.target.value; };
+$('trail').onclick = e => { trailOn = !trailOn; e.currentTarget.setAttribute('aria-pressed', trailOn); };
+$('shots').addEventListener('click', e => { const b = e.target.closest('[data-f]'); if (b) { t = Math.max(0, +b.dataset.f - 50); setPlay(true); } });
+addEventListener('keydown', e => {
+  if (e.target.closest('input,select,textarea')) return;
+  if (e.code === 'Space' && !e.target.closest('button')) { e.preventDefault(); setPlay(!playing); }
+  if (e.key === 'ArrowRight') t = Math.min(N - 1, t + 125);
+  if (e.key === 'ArrowLeft') t = Math.max(0, t - 125);
+});
+
+let prev = performance.now();
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.1, (now - prev)/1000); prev = now;
+  if (!N) { ctl.update(); R.render(S, C); return; }
+  if (playing) { t += dt * 25 * speed; if (t >= N - 1) { t = N - 1; setPlay(false); } }
+  render(now);
+}
+requestAnimationFrame(loop);
+
+async function getBytes(url) {
+  const res = await fetch(url); const total = +res.headers.get('Content-Length') || 4592264;
+  const rd = res.body.getReader(); const parts = []; let got = 0;
+  for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length;
+    $('lb').textContent = (got/1e6).toFixed(1) + ' MB'; $('lbar').style.width = Math.min(100, 100*got/total) + '%'; }
+  const txt = new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+  const bin = atob(txt.trim()), z = new Uint8Array(bin.length);
+  for (let k = 0; k < bin.length; k++) z[k] = bin.charCodeAt(k);
+  return await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
+(async () => {
+  try {
+    meta = await (await fetch('meta.json')).json();
+    roster = meta.roster;
+    const buf = await getBytes('frames.gz.txt');
+    N = new DataView(buf).getUint32(0, true);
+    let o = 4;
+    ball = new Int16Array(buf, o, N*3); o += N*6;
+    pxy = new Int16Array(buf, o, N*20); o += N*40;
+    gcA = new Uint16Array(buf, o, N); o += N*2;
+    scA = new Uint16Array(buf, o, N); o += N*2;
+    pid = new Uint8Array(buf, o, N*10); o += N*10;
+    qA = new Uint8Array(buf, o, N);
+    buildPlayers();
+    scrub.max = N - 1;
+    $('ticks').innerHTML = meta.shots.map(s => { const p = roster[s.shooter]; const c = p ? TEAM[p.team].c2 : '#9aa4b6';
+      return `<span class="tick" style="left:${100*s.f/(N-1)}%;background:${c}"></span>`; }).join('') +
+      [2,3,4].map(q => `<span class="qmark" style="left:${100*meta.quarterStart[q]/(N-1)}%">Q${q}</span>`).join('');
+    $('shots').innerHTML = meta.shots.map(s => { const p = roster[s.shooter];
+      const who = p ? `<span><span class="jn" style="width:24px;height:24px;font-size:13px;background:${TEAM[p.team].c};color:${TEAM[p.team].c2}">${esc(p.jersey)}</span> ${esc(p.first[0])}. ${esc(p.last)}</span>` : '<span class="d">Unclear</span>';
+      return `<li><button data-f="${s.f}"><span class="d">Q${s.q}</span><span class="num">${fmt(s.clock)}</span>${who}<span class="d">${Math.round(s.dist)} ft</span></button></li>`; }).join('');
+    $('shotsub').textContent = `${meta.shots.length} found from the ball's flight (apex above 11 ft, then at the rim). Shooter is the nearest player at release. Click one to watch it.`;
+    addEventListener('claude:export', e => e.detail.setRows('#shots', meta.shots.map(s => ({Quarter: 'Q' + s.q, Clock: fmt(s.clock), Shooter: roster[s.shooter] ? roster[s.shooter].first + ' ' + roster[s.shooter].last : 'Unclear', Distance: Math.round(s.dist) + ' ft'}))));
+    t = Math.max(0, (meta.shots[0]?.f ?? 0) - 160);
+    $('load').remove();
+    cv.setAttribute('aria-label', `3D court replaying ${meta.visitor.name} at ${meta.home.name}, ${N} tracking frames`);
+    const h = window.claude?.hot;
+    if (h) { h.snapshot?.(() => ({t, speed})); h.ready?.(d => { if (d && typeof d.t === 'number') { t = d.t; speed = d.speed || 1; $('speed').value = String(speed); } }); }
+    if (!reduce) setPlay(true);
+  } catch (err) {
+    $('load').textContent = 'Could not load the tracking data: ' + err.message;
+  }
+})();
+}
+</script>
+</body>
+</html>

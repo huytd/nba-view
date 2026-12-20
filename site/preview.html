@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Court and player assets: animation check</title>
+<style>
+  :root { color-scheme: dark; --bg: #06080d; --panel: #10141d; --line: #232a38; --text: #e8ecf3; --dim: #9aa4b5; --acc: #ff8a3d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #cv { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .ui { position: fixed; left: 12px; top: 12px; right: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; pointer-events: none; }
+  .ui > * { pointer-events: auto; }
+  .card { background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 650; }
+  button, select { background: #1a2030; color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; font: inherit; cursor: pointer; }
+  button[aria-pressed=true] { background: var(--acc); color: #1a0d03; border-color: var(--acc); font-weight: 650; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+  #status { color: var(--dim); }
+  #load { position: fixed; inset: 0; display: grid; place-items: center; color: var(--dim); }
+</style>
+</head>
+<body>
+<canvas id="cv" aria-label="3D arena with animated players"></canvas>
+<div id="load">Loading arena and players…</div>
+<div class="ui">
+  <div class="card">
+    <h1>Asset check</h1>
+    <button data-mode="gallery">Every clip</button>
+    <button data-mode="loco">Moving players</button>
+    <button data-mode="clip">One clip</button>
+    <select id="clip" aria-label="Clip"></select>
+    <button id="team">Team: GSW</button>
+  </div>
+  <div class="card" id="status" role="status"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/environments/RoomEnvironment.js"></script>
+<script src="player-kit.js"></script>
+<script>
+(async () => {
+const $ = id => document.getElementById(id);
+const Q = new URLSearchParams(location.search);
+const R = new THREE.WebGLRenderer({canvas: $('cv'), antialias: true});
+R.setPixelRatio(Math.min(devicePixelRatio, 2));
+R.outputEncoding = THREE.sRGBEncoding;
+R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.05;
+R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+const S = new THREE.Scene(); S.background = new THREE.Color(0x05070b);
+const pm = new THREE.PMREMGenerator(R);
+S.environment = pm.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+const C = new THREE.PerspectiveCamera(38, 1, 0.3, 900);
+const ctl = new THREE.OrbitControls(C, R.domElement);
+ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.495;
+
+// arena lighting: soft sky fill plus a bank of overhead lights; one shadow caster
+S.add(new THREE.HemisphereLight(0xf4f6ff, 0x4a3a28, 0.55));
+const key = new THREE.DirectionalLight(0xfff4e6, 1.25);
+key.position.set(-18, 90, 30); key.castShadow = true;
+key.shadow.mapSize.set(4096, 4096); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.03;
+Object.assign(key.shadow.camera, {left: -60, right: 60, top: 36, bottom: -36, near: 20, far: 160});
+S.add(key);
+for (const [x, z] of [[40, -40], [-40, 40]]) { const f = new THREE.DirectionalLight(0xe8eeff, 0.35); f.position.set(x, 50, z); S.add(f); }
+
+const kit = await PlayerKit.load('assets/');
+S.add(kit.court);
+kit.ball.visible = false;
+$('load').remove();
+const names = Object.keys(kit.meta.clips);
+$('clip').innerHTML = names.map(n => `<option>${n}</option>`).join('');
+
+let teamKey = 'GSW', players = [], balls = [], mode = Q.get('mode') || 'gallery';
+const freeze = Q.has('f') ? +Q.get('f') : null;
+function size() { R.setSize(innerWidth, innerHeight, false); C.aspect = innerWidth / innerHeight; C.updateProjectionMatrix(); }
+addEventListener('resize', size); size();
+
+function label(text) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(10,14,22,.78)'; g.fillRect(0, 8, 256, 48);
+  g.fillStyle = '#fff'; g.font = '600 30px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 128, 33);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(c), depthTest: false}));
+  s.scale.set(4, 1, 1); s.renderOrder = 9; return s;
+}
+const ROSTER = {GSW: [['30', 'Curry'], ['11', 'Thompson'], ['23', 'Green'], ['9', 'Iguodala'], ['12', 'Bogut']],
+                CLE: [['23', 'James'], ['2', 'Irving'], ['0', 'Love'], ['5', 'Smith'], ['13', 'Thompson']]};
+function makePlayer(i, team) {
+  const r = ROSTER[team][i % 5];
+  const p = new PlayerKit.Player(kit, {team: PlayerKit.TEAMS[team], number: r[0], name: r[1], seed: i * 7 + (team === 'CLE' ? 3 : 0),
+                                        height: 6.3 + (i % 5) * 0.18});
+  S.add(p.root); players.push(p);
+  const b = kit.ball.clone(); b.visible = false; b.castShadow = true; S.add(b); balls.push(b);
+  return p;
+}
+function clear() {
+  players.forEach(p => S.remove(p.root)); balls.forEach(b => S.remove(b));
+  S.children.filter(o => o.isSprite).forEach(o => S.remove(o));
+  players = []; balls = [];
+}
+
+let loco = [];
+function setup() {
+  clear(); loco = [];
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === mode));
+  if (mode === 'gallery') {
+    names.forEach((n, i) => {
+      const p = makePlayer(i, i % 2 ? 'CLE' : teamKey);
+      const row = Math.floor(i / 6), col = i % 6;
+      p.root.position.set(-21 + col * 8.4, 0, -9 + row * 9);
+      p.root.rotation.y = 0.35;
+      p.play(n, {fade: 0});
+      const l = label(n); l.position.set(p.root.position.x, 9.2, p.root.position.z); S.add(l);
+    });
+    C.position.set(0, 20, 44); ctl.target.set(0, 3.5, -1);
+  } else if (mode === 'clip') {
+    const p = makePlayer(0, teamKey); p.play($('clip').value, {fade: 0});
+    p.root.rotation.y = 0.5;
+    C.position.set(6, 5.5, 13); ctl.target.set(0, 3.4, 0);
+  } else {
+    // a runner on a loop with changing speed, a dribbler, a defender sliding, a backpedaler
+    const A = makePlayer(0, teamKey), B = makePlayer(1, teamKey), D = makePlayer(0, 'CLE'), E = makePlayer(2, 'CLE');
+    loco = [
+      {p: A, path: t => { const a = t * 0.22; return [Math.cos(a) * 30, Math.sin(a) * 15]; }, speedVar: true},
+      {p: B, path: t => [-30 + ((t * 8.5) % 60), 6], clip: 'dribble_run', base: 8.0},
+      {p: D, path: t => [Math.sin(t * 0.9) * 6, -6], slide: true},
+      {p: E, path: t => [26, -12 + ((t * 5.5) % 24)], back: true}
+    ];
+    loco.forEach(L => { L.prev = null; L.t = 0; });
+    C.position.set(0, 34, 62); ctl.target.set(0, 2, 0);
+  }
+  ctl.update();
+}
+
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { mode = b.dataset.mode; setup(); });
+$('clip').onchange = () => { mode = 'clip'; setup(); };
+$('team').onclick = () => { teamKey = teamKey === 'GSW' ? 'CLE' : 'GSW'; $('team').textContent = 'Team: ' + teamKey; setup(); };
+if (Q.get('clip')) $('clip').value = Q.get('clip');
+setup();
+
+const tmp = new THREE.Vector3();
+let last = performance.now(), simT = 0;
+function step(dt) {
+  simT += dt;
+  for (const L of loco) {
+    const p = L.p;
+    let [x, z] = L.path(simT);
+    if (L.speedVar) {   // vary the runner's speed: walk -> jog -> sprint and back
+      L.t += dt * (0.55 + 0.45 * Math.sin(simT * 0.35));
+      [x, z] = L.path(L.t * 3);
+    }
+    if (L.prev) {
+      const vx = (x - L.prev[0]) / dt, vz = (z - L.prev[1]) / dt;
+      const jump = Math.hypot(vx, vz) > 40;
+      if (L.clip && !jump) {
+        p.yaw = Math.atan2(vx, vz); p.root.rotation.y = p.yaw;
+        p.play(L.clip, {fade: 0.2, timeScale: Math.hypot(vx, vz) / kit.meta.clips[L.clip].speed});
+      } else if (L.slide) {
+        p.root.rotation.y = 0;      // faces +z while sliding along x
+        const c = vx > 0.3 ? 'slide_left' : vx < -0.3 ? 'slide_right' : 'defense';
+        p.play(c, {fade: 0.15, timeScale: c === 'defense' ? 1 : Math.abs(vx) / kit.meta.clips[c].speed});
+      } else if (L.back) {
+        p.root.rotation.y = Math.PI;   // faces -z while moving +z
+        p.play('backpedal', {timeScale: Math.hypot(vx, vz) / kit.meta.clips.backpedal.speed});
+      } else if (!jump) p.locomote(vx, vz, dt);
+    }
+    L.prev = [x, z];
+    p.root.position.set(x, 0, z);
+  }
+  players.forEach((p, i) => {
+    p.update(dt);
+    const held = p.ballInHand(tmp);
+    balls[i].visible = held; if (held) balls[i].position.copy(tmp);
+  });
+}
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (freeze === null) step(dt);
+  ctl.update(); R.render(S, C);
+  const p = players[0];
+  $('status').textContent = mode === 'loco' && p ? `runner: ${p.currentName} ×${(p.current?.timeScale || 1).toFixed(2)}` :
+    `${players.length} player${players.length > 1 ? 's' : ''}, ${names.length} clips`;
+  requestAnimationFrame(loop);
+}
+if (freeze !== null) {   // test hook: pose every clip at a fraction of its length
+  players.forEach(p => { const a = p.current; a.time = a.getClip().duration * freeze; p.mixer.update(0); });
+  step(0.0001);
+}
+window.REPORT = {clips: names.map(n => ({name: n, duration: +kit.clips[n].duration.toFixed(3), tracks: kit.clips[n].tracks.length, meta: kit.meta.clips[n].duration})),
+                 bones: (() => { let c = 0; kit.template.traverse(o => { if (o.isBone) c++; }); return c; })(),
+                 tris: (() => { let t = 0; kit.template.traverse(o => { if (o.isMesh) t += o.geometry.index.count / 3; }); return t; })(),
+                 courtTris: (() => { let t = 0; kit.court.traverse(o => { if (o.isMesh) t += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; }); return t; })()};
+window.DBG = {S, R, C, kit, get players() { return players; }};
+window.READY = true;
+requestAnimationFrame(loop);
+})().catch(e => { document.getElementById('load').textContent = 'Failed to load: ' + e.message; console.error(e); });
+</script>
+</body>
+</html>

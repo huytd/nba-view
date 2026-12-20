@@ -1,0 +1,335 @@
+"""Procedural textures for the player and the arena (system Python, Pillow + numpy).
+
+    python3 blender/make_textures.py jersey OUT.png
+    python3 blender/make_textures.py court OUTDIR
+"""
+import sys, os, math
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+FONT_B = '/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf'
+if not os.path.exists(FONT_B):
+    FONT_B = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+rng = np.random.default_rng(7)
+
+
+def font(sz):
+    return ImageFont.truetype(FONT_B, sz)
+
+
+# ---------------------------------------------------------------------------
+def jersey(out, base='#ff7f32', text='#3d8fe6', outline='#ffffff', word='', name='PLAYER', num='00', S=1024):
+    """Layout (matches the UVs in build_player.py):
+    u 0-0.5 is the front, u 0.5-1 is the back; v=0 (image bottom) is the hem at z 2.50 ft,
+    v=1 (image top) is z 4.40 ft (shoulders). Trim/piping is separate geometry.
+    The page can redraw this on a canvas per player (texture.flipY = false, as glTF)."""
+    im = Image.new('RGB', (S, S), base)
+    g = ImageDraw.Draw(im)
+    def row(z):   # height in ft -> pixel row
+        return (1 - (z - 2.50) / 1.90) * S
+    cx = S * 0.25
+    if word:
+        g.text((cx, row(3.95)), word, font=font(int(S * 0.07)), fill=text, anchor='mm',
+               stroke_width=5, stroke_fill=outline)
+    g.text((cx, row(3.55)), num, font=font(int(S * 0.20)), fill=text, anchor='mm',
+           stroke_width=9, stroke_fill=outline)
+    cx = S * 0.75
+    g.text((cx, row(4.02)), name, font=font(int(S * 0.06)), fill=text, anchor='mm',
+           stroke_width=4, stroke_fill=outline)
+    g.text((cx, row(3.45)), num, font=font(int(S * 0.27)), fill=text, anchor='mm',
+           stroke_width=10, stroke_fill=outline)
+    im.save(out)
+
+
+def skin(out, S=1024):
+    """Skin detail map, multiplied by the skin color. White except the face features,
+    which live in the top-right quadrant (front planar projection, see build_player.py):
+    u = 0.75 + 0.25 * x / 0.70, v = 0.5 + 0.5 * (z - 4.5) / 2.1."""
+    im = Image.new('L', (S, S), 255)
+    g = ImageDraw.Draw(im)
+    def px(x, z):
+        return (0.75 + 0.25 * x / 0.70) * S, (1 - (0.5 + 0.5 * (z - 4.5) / 2.1)) * S
+    for s in (-1, 1):
+        cx, cy = px(s * 0.27, 5.80)
+        w, h = 0.27 * 0.25 / 0.70 * S / 2, 22
+        g.arc([cx - w, cy - h, cx + w, cy + h * 1.6], 200, 340, fill=60, width=9)    # closed eye
+    mx, my = px(0, 4.84)
+    g.arc([mx - 22, my - 10, mx + 22, my + 6], 20, 160, fill=185, width=5)          # faint mouth
+    im = im.filter(ImageFilter.GaussianBlur(1.0))
+    im.convert('RGB').save(out)
+
+
+# ---------------------------------------------------------------------------
+def wood(out, W=4096, Hh=2048):
+    """Maple floor for the 94 x 50 ft playing surface. Boards run along the length (u)."""
+    board = 2.25 / 12 / 50 * Hh                 # board width in px (2.25 in)
+    rows = int(math.ceil(Hh / board)) + 1
+    img = np.zeros((Hh, W, 3), np.float32)
+    base = np.array([0.86, 0.66, 0.43])
+    yy = np.arange(Hh)
+    row_of = (yy / board).astype(int)
+    # per-row grain noise
+    xs = np.arange(W)
+    for r in range(rows):
+        sel = row_of == r
+        if not sel.any():
+            continue
+        # boards: random lengths 2-7 ft
+        x = -rng.uniform(0, 300)
+        segs = []
+        while x < W:
+            L = rng.uniform(2, 7) / 94 * W
+            segs.append((x, x + L))
+            x += L
+        line = np.zeros((W, 3), np.float32)
+        for a, b in segs:
+            tone = base * rng.uniform(0.94, 1.05) + rng.normal(0, 0.008, 3)
+            i0, i1 = max(0, int(a)), min(W, int(b))
+            if i1 <= i0:
+                continue
+            grain = 1 + 0.035 * np.sin(xs[i0:i1] * rng.uniform(0.02, 0.06) + rng.uniform(0, 6)) \
+                + 0.02 * np.sin(xs[i0:i1] * rng.uniform(0.15, 0.3))
+            line[i0:i1] = tone * grain[:, None]
+            if i0 > 0:
+                line[i0] *= 0.78
+        img[sel] = line
+        # board seam (dark line at the top of each row)
+        top = int(r * board)
+        if 0 <= top < Hh:
+            img[top] *= 0.82
+    img *= (1 + rng.normal(0, 0.012, img.shape)).astype(np.float32)
+    im = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8))
+    im = im.filter(ImageFilter.GaussianBlur(0.6))
+    im.save(out, quality=86)
+
+
+def crowd(out, W=2048, Hh=1024, rows=16):
+    """Seated crowd seen from the court: rows of heads and torsos, seat backs between."""
+    im = Image.new('RGB', (W, Hh), (22, 22, 28))
+    g = ImageDraw.Draw(im)
+    rh = Hh / rows
+    shirt_cols = [(200, 30, 40), (30, 60, 150), (240, 190, 40), (230, 230, 230), (30, 30, 35),
+                  (120, 120, 130), (20, 90, 60), (160, 30, 60), (250, 250, 250), (60, 70, 100),
+                  (190, 120, 60), (90, 40, 20)]
+    skin = [(240, 200, 170), (200, 150, 110), (140, 95, 65), (90, 60, 40), (60, 40, 30)]
+    for r in range(rows):
+        y0 = r * rh
+        g.rectangle([0, y0 + rh * 0.78, W, y0 + rh], fill=(40, 38, 46))    # seat row / step
+        x = rng.uniform(0, 10)
+        while x < W:
+            wpx = rng.uniform(24, 32)
+            if rng.random() < 0.93:
+                c = shirt_cols[rng.integers(len(shirt_cols))]
+                c = tuple(int(v * rng.uniform(0.75, 1.0)) for v in c)
+                g.rounded_rectangle([x + 3, y0 + rh * 0.42, x + wpx - 3, y0 + rh * 0.95], 6, fill=c)
+                s = skin[rng.integers(len(skin))]
+                hy = y0 + rh * rng.uniform(0.16, 0.26)
+                hr = rh * 0.15
+                g.ellipse([x + wpx / 2 - hr, hy, x + wpx / 2 + hr, hy + 2.2 * hr], fill=s)
+                if rng.random() < 0.6:
+                    hc = (20, 15, 12) if rng.random() < 0.7 else (120, 90, 50)
+                    g.chord([x + wpx / 2 - hr, hy - 1, x + wpx / 2 + hr, hy + 1.6 * hr], 180, 360, fill=hc)
+            x += wpx
+    im = im.filter(ImageFilter.GaussianBlur(0.7))
+    im.save(out, quality=84)
+
+
+def net(out, S=512):
+    """Net texture with alpha: diamond mesh of white cord. u wraps around, v runs top to bottom."""
+    im = Image.new('RGBA', (S, S), (255, 255, 255, 0))
+    g = ImageDraw.Draw(im)
+    n = 12
+    for k in range(-n, 2 * n):
+        x0 = k * S / n
+        g.line([(x0, 0), (x0 + S, S)], fill=(250, 250, 250, 255), width=7)
+        g.line([(x0, 0), (x0 - S, S)], fill=(250, 250, 250, 255), width=7)
+    g.rectangle([0, 0, S, 14], fill=(250, 250, 250, 255))
+    im.save(out)
+
+
+def basketball(out, W=1024, Hh=512):
+    """Equirectangular basketball: pebbled orange with 8-panel black channels."""
+    lon = (np.arange(W) + 0.5) / W * 2 * np.pi - np.pi
+    lat = np.pi / 2 - (np.arange(Hh) + 0.5) / Hh * np.pi
+    LO, LA = np.meshgrid(lon, lat)
+    x = np.cos(LA) * np.cos(LO); y = np.cos(LA) * np.sin(LO); z = np.sin(LA)
+    w = 0.022
+    seam = (np.abs(x) < w) | (np.abs(y) < w)
+    # two curved seams: circles around the +/- x axis
+    ang = np.arccos(np.clip(np.abs(x), -1, 1))
+    seam |= np.abs(ang - np.radians(52)) < w * 1.1
+    base = np.array([0.80, 0.33, 0.10])
+    pebble = 1 + 0.10 * (rng.random((Hh, W)) - 0.5)
+    img = base[None, None] * pebble[..., None]
+    img[seam] = [0.06, 0.04, 0.03]
+    Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.8)).save(out, quality=90)
+
+
+def ads(out, W=2048, Hh=128):
+    """LED ribbon / scorer's table panel: generic arena graphics, no real brands."""
+    im = Image.new('RGB', (W, Hh), (8, 12, 30))
+    g = ImageDraw.Draw(im)
+    blocks = [((12, 30, 90), 'HOME COURT', (255, 199, 44)), ((140, 0, 40), 'DEFENSE', (255, 255, 255)),
+              ((0, 0, 0), '24', (255, 60, 40)), ((20, 70, 160), 'TIP-OFF', (255, 255, 255)),
+              ((255, 199, 44), 'LET\'S GO', (12, 30, 90)), ((30, 30, 30), 'REPLAY', (120, 220, 255))]
+    bw = W / len(blocks)
+    for i, (bg, txt, fg) in enumerate(blocks):
+        g.rectangle([i * bw, 0, (i + 1) * bw, Hh], fill=bg)
+        px = int(Hh * 0.55)
+        while px > 10 and g.textlength(txt, font=font(px)) > bw * 0.84:   # fit text inside its panel
+            px -= 2
+        g.text(((i + 0.5) * bw, Hh / 2), txt, font=font(px), fill=fg, anchor='mm')
+    im.save(out, quality=88)
+
+
+def board_logo(out, S=512):
+    """Center-court emblem: generic ball-and-ring mark (no real logos)."""
+    im = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    g = ImageDraw.Draw(im)
+    c = S / 2
+    g.ellipse([8, 8, S - 8, S - 8], fill=(29, 66, 138, 255))
+    g.ellipse([30, 30, S - 30, S - 30], outline=(255, 199, 44, 255), width=12)
+    r = S * 0.24
+    g.ellipse([c - r, c - r, c + r, c + r], fill=(230, 110, 30, 255), outline=(20, 20, 20, 255), width=6)
+    g.line([c - r, c, c + r, c], fill=(20, 20, 20, 255), width=6)
+    g.line([c, c - r, c, c + r], fill=(20, 20, 20, 255), width=6)
+    g.arc([c - r * 1.6, c - r, c - r * 0.4, c + r], -60, 60, fill=(20, 20, 20, 255), width=6)
+    g.arc([c + r * 0.4, c - r, c + r * 1.6, c + r], 120, 240, fill=(20, 20, 20, 255), width=6)
+    im.save(out)
+
+
+def screen(out, W=1024, Hh=576):
+    """Jumbotron screen: score bug style graphic."""
+    im = Image.new('RGB', (W, Hh), (5, 10, 25))
+    g = ImageDraw.Draw(im)
+    for i in range(0, Hh, 4):
+        g.line([0, i, W, i], fill=(10, 18, 40))
+    g.rectangle([0, Hh * 0.72, W, Hh], fill=(20, 40, 100))
+    g.text((W / 2, Hh * 0.36), 'GAME NIGHT', font=font(int(Hh * 0.2)), fill=(255, 199, 44), anchor='mm')
+    g.text((W / 2, Hh * 0.86), 'HOME  vs  AWAY', font=font(int(Hh * 0.12)), fill=(255, 255, 255), anchor='mm')
+    im.save(out, quality=88)
+
+
+def court_floor(out, W=4096, Hh=2048, key=(29, 66, 138), logo_path=None, wood_path=None):
+    """Playing surface 94 x 50 ft: maple boards + regulation NBA markings, baked into one map.
+    u = (x + 47) / 94, v = (y + 25) / 50 (Blender court coordinates, image top = +y)."""
+    SS = 2
+    w, h = W * SS, Hh * SS
+    sx, sy = w / 94.0, h / 50.0
+    def P(x, y):           # court feet -> supersampled px
+        return ((x + 47) * sx, (25 - y) * sy)
+    lw = 2.0 / 12.0        # line width ft
+    paint = Image.new('L', (w, h), 0); gp = ImageDraw.Draw(paint)
+    lines = Image.new('L', (w, h), 0); gl = ImageDraw.Draw(lines)
+
+    def rect(g, x0, y0, x1, y1, fill=255):
+        a, b = P(x0, y1), P(x1, y0)
+        g.rectangle([a[0], a[1], b[0], b[1]], fill=fill)
+
+    def ring(g, cx, cy, r_out, width, a0=0, a1=360, fill=255):
+        # annulus segment, angles in degrees (0 = +x, counter-clockwise in court space)
+        n = max(16, int(abs(a1 - a0) * r_out * 0.8))
+        pts_o, pts_i = [], []
+        for i in range(n + 1):
+            a = math.radians(a0 + (a1 - a0) * i / n)
+            pts_o.append(P(cx + r_out * math.cos(a), cy + r_out * math.sin(a)))
+            pts_i.append(P(cx + (r_out - width) * math.cos(a), cy + (r_out - width) * math.sin(a)))
+        g.polygon(pts_o + pts_i[::-1], fill=fill)
+
+    def disc(g, cx, cy, r, fill=255):
+        a, b = P(cx - r, cy + r), P(cx + r, cy - r)
+        g.ellipse([a[0], a[1], b[0], b[1]], fill=fill)
+
+    # paint: keys and center circle
+    for s in (-1, 1):
+        rect(gp, min(s * 47, s * 28), -8, max(s * 47, s * 28), 8)
+    disc(gp, 0, 0, 6)
+
+    # boundary and midcourt
+    rect(gl, -47, 25 - lw, 47, 25); rect(gl, -47, -25, 47, -25 + lw)
+    rect(gl, -47, -25, -47 + lw, 25); rect(gl, 47 - lw, -25, 47, 25)
+    rect(gl, -lw / 2, -25, lw / 2, 25)
+    ring(gl, 0, 0, 6, lw); ring(gl, 0, 0, 2, lw)
+    for s in (-1, 1):
+        bx = s * 47; hx = s * 41.75; fx = s * 28
+        x0, x1 = min(bx, fx), max(bx, fx)
+        # lane lines and free-throw line
+        rect(gl, x0, 8 - lw, x1, 8); rect(gl, x0, -8, x1, -8 + lw)
+        rect(gl, fx - lw / 2, -8, fx + lw / 2, 8)
+        # free-throw circle: solid half toward midcourt, dashed half inside the lane
+        a_out = (90, 270) if s > 0 else (-90, 90)
+        ring(gl, fx, 0, 6, lw, *a_out)
+        a_in = (-90, 90) if s > 0 else (90, 270)
+        for k in range(8):
+            if k % 2 == 0:
+                aa = a_in[0] + (a_in[1] - a_in[0]) * k / 8
+                ring(gl, fx, 0, 6, lw, aa, aa + (a_in[1] - a_in[0]) / 8 * 0.9)
+        # lane hash marks (7, 8, 11, 14 ft from the baseline), outside both lane lines
+        for d in (7, 8, 11, 14):
+            xx = bx - s * d
+            for yy in (8, -8):
+                ys = 1 if yy > 0 else -1
+                rect(gl, xx - lw / 2 if d != 8 else xx - lw * 3, min(yy, yy + ys * 0.5),
+                     xx + lw / 2 if d != 8 else xx + lw * 3, max(yy, yy + ys * 0.5))
+        # restricted area: 4 ft arc around the basket
+        a_ra = (90, 270) if s > 0 else (-90, 90)
+        ring(gl, hx, 0, 4 + lw, lw, *a_ra)
+        for yy in (4, -4 - lw):
+            rect(gl, min(hx, hx + s * 1.0), yy, max(hx, hx + s * 1.0), yy + lw)
+        # three-point line
+        dx = math.sqrt(23.75 ** 2 - 22 ** 2)
+        cx3 = hx - s * dx
+        for yy in (22 - lw / 2, -22 - lw / 2):
+            rect(gl, min(bx, cx3), yy, max(bx, cx3), yy + lw)
+        th = math.degrees(math.asin(22 / 23.75))
+        a3 = (180 - th, 180 + th) if s > 0 else (-th, th)
+        ring(gl, hx, 0, 23.75 + lw / 2, lw, *a3)
+        # sideline hash marks 28 ft from the baseline
+        for yy, ys in ((25, -1), (-25, 1)):
+            xx = bx - s * 28
+            rect(gl, xx - lw / 2, min(yy, yy + ys * 3), xx + lw / 2, max(yy, yy + ys * 3))
+
+    paint = np.asarray(paint.resize((W, Hh), Image.LANCZOS), np.float32)[..., None] / 255
+    lines = np.asarray(lines.resize((W, Hh), Image.LANCZOS), np.float32)[..., None] / 255
+    woodimg = np.asarray(Image.open(wood_path).convert('RGB').resize((W, Hh)), np.float32) / 255
+    lum = woodimg.mean(2, keepdims=True) / 0.60
+    kc = np.array(key, np.float32) / 255
+    img = woodimg * (1 - paint) + np.clip(kc * (0.85 + 0.15 * lum), 0, 1) * paint
+    if logo_path:
+        lg = Image.open(logo_path).convert('RGBA')
+        size = int(9.6 * sy / SS)
+        lg = np.asarray(lg.resize((size, size), Image.LANCZOS), np.float32) / 255
+        cx, cy = W // 2 - size // 2, Hh // 2 - size // 2
+        a = lg[..., 3:4]
+        lines[cy:cy + size, cx:cx + size] *= (1 - a)
+    img = img * (1 - lines) + np.array([0.97, 0.97, 0.95]) * lines
+    if logo_path:
+        img[cy:cy + size, cx:cx + size] = img[cy:cy + size, cx:cx + size] * (1 - a) + lg[..., :3] * a
+    Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8)).save(out, quality=90)
+
+
+def shotclock(out, W=256, Hh=128):
+    im = Image.new('RGB', (W, Hh), (10, 10, 10))
+    g = ImageDraw.Draw(im)
+    g.text((W / 2, Hh / 2), '24', font=font(int(Hh * 0.85)), fill=(255, 40, 30), anchor='mm')
+    im.save(out)
+
+
+if __name__ == '__main__':
+    what = sys.argv[1]
+    if what == 'jersey':
+        jersey(sys.argv[2])
+    elif what == 'skin':
+        skin(sys.argv[2])
+    elif what == 'court':
+        d = sys.argv[2]; os.makedirs(d, exist_ok=True)
+        wood(os.path.join(d, 'wood.jpg'))
+        crowd(os.path.join(d, 'crowd.jpg'))
+        net(os.path.join(d, 'net.png'))
+        basketball(os.path.join(d, 'basketball.jpg'))
+        ads(os.path.join(d, 'ads.jpg'))
+        board_logo(os.path.join(d, 'logo.png'))
+        screen(os.path.join(d, 'screen.jpg'))
+        shotclock(os.path.join(d, 'shotclock.png'))
+        court_floor(os.path.join(d, 'floor.jpg'), logo_path=os.path.join(d, 'logo.png'),
+                    wood_path=os.path.join(d, 'wood.jpg'))

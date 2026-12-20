@@ -1,0 +1,145 @@
+# 3D court and player assets
+
+Stylized ("toy") arena and basketball player for the replay, built in Blender 4.5 from Python
+scripts. The scripts are the source; the `.blend` and `.glb` files are their output and can be
+rebuilt at any time. The replay page (`site/index.html`) does not use these yet. Wiring them in
+is the next step.
+
+## Files
+
+```
+site/assets/court.glb      arena: floor with NBA markings, hoops + nets, benches, courtside fans,
+                           scorer's table, LED ribbon, two-tier stands, jumbotron  (212k tris, 9.7 MB)
+site/assets/player.glb     one rigged player, 30 bones, 17 baked clips          (91k tris, 4.0 MB)
+site/assets/player.json    clip metadata: duration, loop, native speed, direction, release/catch time
+site/player-kit.js         loader + Player class (team colours, numbers, clip blending, locomotion)
+site/preview.html          asset check page: every clip, moving players, single clip
+blender/court.blend        Blender scene of the court   (output of build_court.py)
+blender/player.blend       Blender scene of the player  (output of build_player.py)
+blender/*.py               the build scripts (see "Rebuild")
+tools/test_assets.py       headless three.js r128 check + screenshots/assets-*.png
+```
+
+## Coordinates
+
+- Units are **feet**, the same as the tracking data.
+- Court GLB: centre court at the origin, long axis along three.js **x** (−47…47), width along
+  **z** (−25…25), floor at y = 0. Tracking data maps as `three.x = x − 47`, `three.z = y − 25`.
+- Rims: centre at (±41.75, 9.968, 0), radius 0.78 (regulation 10 ft rim height, 18 in rim).
+- Player: feet on y = 0, faces **+Z** at `rotation.y = 0`, rest height 6.6 ft. To face a heading
+  `(vx, vz)`, set `rotation.y = atan2(vx, vz)`.
+- Clips are **in place** (no root motion). Moving the player across the floor is the page's job;
+  locomotion clips are played at `timeScale = groundSpeed / clip.speed` so the feet do not slide.
+
+## The ball
+
+The rig has a non-deforming bone named `ball`. Its world position is the ball centre while the
+player holds it; its scale is 1 while held and 0 once released. `Player.ballInHand(v3)` returns
+true and fills `v3` while the scale is above 0.5. The page owns the free ball (flight, bounce) and
+should switch to the bone position while `ballInHand` is true. Ball radius is 0.39 ft (`meta.ballRadius`).
+
+`release` (shots, pass) and `catch` (rebound) in player.json are the times, in seconds into the
+clip, where the ball leaves or reaches the hands. `ball_free` clips (dribble, dribble_run) move the
+`ball` bone through the whole bounce, so the page can just follow it.
+
+## Clips
+
+| clip | length (s) | loop | native speed (ft/s) | notes |
+|---|---|---|---|---|
+| idle | 2.0 | yes | | relaxed stance, breathing |
+| defense | 1.0 | yes | | low stance, arms out |
+| hold | 1.5 | yes | | triple threat, ball at right hip |
+| walk | 0.8 | yes | 3 | |
+| jog | 0.5 | yes | 8 | |
+| sprint | 0.433 | yes | 14 | |
+| backpedal | 0.5 | yes | 6 | moves toward −Z |
+| slide_left / slide_right | 0.433 | yes | 5 | defensive shuffle toward +X / −X |
+| dribble | 0.6 | yes | | standing dribble, ball follows the bone |
+| dribble_run | 0.5 | yes | 8 | dribble while jogging |
+| jumpshot | 1.767 | no | | release at 0.74 s |
+| freethrow | 2.033 | no | | release at 0.97 s |
+| layup | 1.733 | no | | release at 0.90 s |
+| pass | 0.933 | no | | chest pass, release at 0.32 s |
+| rebound | 1.4 | no | | jump, catch in front of the face at 0.70 s |
+| celebrate | 0.8 | yes | | fist pump |
+
+`Player.locomote(vx, vz, dt)` picks idle / walk / jog / sprint from the ground speed (thresholds
+0.9, 5 and 11.5 ft/s), sets the playback rate and turns the player smoothly toward the heading.
+
+## Using it (three.js r128)
+
+```html
+<script src=".../three@0.128.0/build/three.min.js"></script>
+<script src=".../three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src=".../three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+<script src="player-kit.js"></script>
+<script>
+const kit = await PlayerKit.load('assets/');       // {court, template, clips, meta, ball}
+scene.add(kit.court, kit.ball);
+const p = new PlayerKit.Player(kit, {team: PlayerKit.TEAMS.GSW, number: '30', name: 'Curry', seed: 3});
+scene.add(p.root);
+// each frame:
+p.root.position.set(x - 47, 0, y - 25);
+p.locomote(vx, vz, dt);         // or p.play('jumpshot', {restart: true})
+p.update(dt);
+if (p.ballInHand(v)) kit.ball.position.copy(v);
+</script>
+```
+
+Materials in the player GLB are named `Skin, Hair, Jersey, Trim, Shorts, Socks, Shoes, Sole,
+Laces`; `Player` clones and recolours them per team and per player (skin and hair tones vary
+with `seed`). The jersey front/back is a canvas texture drawn at runtime (team word, number, name).
+
+## Quality checks
+
+`blender/anim_preview.py` measures every clip in Blender on the deformed mesh:
+
+- lowest point of the mesh above the floor: ≥ −0.001 ft in every clip (no sinking into the floor)
+- distance between hands and ball while held: 0.000 ft in every clip
+- foot slide while planted, at native speed: walk 0.20, jog 0.58, sprint 0.96 (about 7% of
+  ground speed), backpedal 0.38, slides 0.26 ft/s
+- minimum gap between the feet: ≥ 0.54 ft (feet never cross through each other)
+
+`tools/test_assets.py` loads both GLBs in three.js r128 (the replay's version) and checks that all
+17 clips load with the durations in player.json and that the console has no errors. It writes
+screenshots to `screenshots/assets-*.png`.
+
+## Rebuild
+
+Needs Blender 4.5 (`blender` on PATH) and Python 3 with numpy, scikit-image and Pillow.
+
+```bash
+python3 blender/make_body_mesh.py build/body_hi.npz        # SDF sculpt -> high-res meshes (~3 min)
+blender -b --factory-startup -P blender/build_player.py   # rig, skin, animate, export player
+python3 blender/make_textures.py court build/court_tex     # court floor + arena textures
+blender -b --factory-startup -P blender/build_court.py    # build + export the arena
+python3 tools/test_assets.py                               # three.js check + screenshots
+```
+
+`tools/test_assets.py` serves `site/` locally and loads three.js r128 from `vendor/package`
+(ignored by git). To set that up once: `mkdir -p vendor && cd vendor && npm pack three@0.128.0 && tar xzf three-0.128.0.tgz`.
+It needs Python Playwright and a Chromium (set `CHROME=/path/to/chrome` if it is not at
+`/opt/pw-browsers/chromium`).
+
+Useful options: `build_player.py -- --preview DIR` renders contact sheets of every clip;
+`CHECKS_ONLY=1 ... --preview DIR` only writes `DIR/anim_checks.json`;
+`build_court.py -- --preview DIR` renders broadcast, baseline, hoop and wide views.
+
+How the player is made: the body and each garment are signed distance fields
+(`sdf_body.py`) meshed with marching cubes and decimated, so clothing is separate geometry like
+the reference style. Skin under the jersey and shorts is removed (it can never be seen and would
+poke through). Weights come from Blender's automatic weights, with the trunk replaced by a smooth
+spine profile and the shorts' waist tied to the pelvis so crouches and knee lifts do not fold
+the cloth. Animation is generated in `anim_clips.py`: two-bone IK for arms and legs, a gait
+generator whose foot speed matches the ground at plant and lift, a floor-contact solver, and hand
+targets locked to the ball while it is held.
+
+## Notes for the integration step
+
+- File size: the court GLB is 9.7 MB, mostly the 4096×2048 floor texture and the stands. If the
+  hosting limit is a problem, the floor can go to 2048×1024 and Draco compression can be added.
+- The artifact host refused `.bin` files before (see HANDOFF.md). If it also refuses `.glb`,
+  the GLBs can be embedded as base64 text, the same way `frames.gz.txt` is.
+- Blender MCP was not available in the session that built these, so Blender was driven
+  directly from these scripts (same `bpy` API). The scripts run unchanged in Blender's Text
+  Editor or through Blender MCP's code execution.

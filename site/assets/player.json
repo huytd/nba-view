@@ -1,0 +1,126 @@
+{
+ "units": "feet",
+ "fps": 30,
+ "forward": "+Z",
+ "height": 6.6,
+ "ballRadius": 0.39,
+ "clips": {
+  "idle": {
+   "duration": 2.0,
+   "loop": true
+  },
+  "defense": {
+   "duration": 1.0,
+   "loop": true
+  },
+  "hold": {
+   "duration": 1.5,
+   "loop": true
+  },
+  "walk": {
+   "duration": 0.8,
+   "loop": true,
+   "speed": 3.0,
+   "dir": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "jog": {
+   "duration": 0.5,
+   "loop": true,
+   "speed": 8.0,
+   "dir": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "sprint": {
+   "duration": 0.4333,
+   "loop": true,
+   "speed": 14.0,
+   "dir": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "backpedal": {
+   "duration": 0.5,
+   "loop": true,
+   "speed": 6.0,
+   "dir": [
+    -0.0,
+    0.0,
+    -1.0
+   ]
+  },
+  "slide_left": {
+   "duration": 0.4333,
+   "loop": true,
+   "speed": 5.0,
+   "dir": [
+    1.0,
+    0.0,
+    -0.0
+   ]
+  },
+  "slide_right": {
+   "duration": 0.4333,
+   "loop": true,
+   "speed": 5.0,
+   "dir": [
+    -1.0,
+    0.0,
+    -0.0
+   ]
+  },
+  "dribble": {
+   "duration": 0.6,
+   "loop": true,
+   "ball_free": true
+  },
+  "dribble_run": {
+   "duration": 0.5,
+   "loop": true,
+   "speed": 8.0,
+   "dir": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "ball_free": true
+  },
+  "jumpshot": {
+   "duration": 1.7667,
+   "loop": false,
+   "release": 0.74
+  },
+  "freethrow": {
+   "duration": 2.0333,
+   "loop": false,
+   "release": 0.97
+  },
+  "layup": {
+   "duration": 1.7333,
+   "loop": false,
+   "release": 0.9
+  },
+  "pass": {
+   "duration": 0.9333,
+   "loop": false,
+   "release": 0.32
+  },
+  "rebound": {
+   "duration": 1.4,
+   "loop": false,
+   "catch": 0.7
+  },
+  "celebrate": {
+   "duration": 0.8,
+   "loop": true
+  }
+ }
+}

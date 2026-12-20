@@ -19,9 +19,8 @@ async def main():
         pg.on('pageerror', lambda e: errs.append('pageerror: ' + str(e)))
         async def route(r):
             u = r.request.url
-            if 'three.min.js' in u: await r.fulfill(path=V + '/build/three.min.js', content_type='text/javascript')
-            elif 'OrbitControls' in u: await r.fulfill(path=V + '/examples/js/controls/OrbitControls.js', content_type='text/javascript')
-            elif 'fonts.g' in u: await r.abort()
+            if 'three@0.128.0/' in u: await r.fulfill(path=V + '/' + u.split('three@0.128.0/')[1], content_type='text/javascript')
+            elif 'fonts.g' in u: await r.fulfill(body='', content_type='text/css')
             else: await r.continue_()
         await pg.route('**/*', route)
         await pg.goto('http://localhost:8765/index.html')

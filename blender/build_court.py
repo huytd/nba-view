@@ -59,6 +59,44 @@ def mat(name, hexc='ffffff', rough=0.5, metal=0.0, image=None, emit=0.0, alpha=1
     return m
 
 
+def to_palette(ob, name, rough=0.7):
+    """Replace an object's materials by one material with a small palette texture: every face's
+    UVs point at the texel holding its old material's base colour. A crowd of many-coloured parts
+    becomes a single draw call in three.js, at no extra vertex data (the UVs exist anyway; they
+    are constant per face, so lookups never blend neighbouring colours)."""
+    me = ob.data
+    cols = [tuple(m.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value) for m in me.materials]
+    S = 16
+    assert len(cols) <= S * S
+    to_srgb = lambda c: (c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055)
+    px = [0.0] * (S * S * 4)
+    for k, c in enumerate(cols):
+        i = ((k // S) * S + k % S) * 4
+        px[i:i + 4] = [to_srgb(c[0]), to_srgb(c[1]), to_srgb(c[2]), 1.0]
+    img = bpy.data.images.new(name, S, S)
+    img.pixels = px
+    path = os.path.join(TEX, name + '.png')
+    img.filepath_raw = path; img.file_format = 'PNG'; img.save()
+    uv = me.uv_layers.active or me.uv_layers.new(name='UVMap')
+    for p in me.polygons:
+        k = p.material_index
+        u, v = (k % S + 0.5) / S, (k // S + 0.5) / S
+        for li in p.loop_indices:
+            uv.data[li].uv = (u, v)
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    b = nt.nodes['Principled BSDF']
+    b.inputs['Roughness'].default_value = rough
+    t = nt.nodes.new('ShaderNodeTexImage'); t.image = bpy.data.images.load(path); t.interpolation = 'Closest'
+    nt.links.new(t.outputs['Color'], b.inputs['Base Color'])
+    me.materials.clear()
+    me.materials.append(m)
+    for p in me.polygons:
+        p.material_index = 0
+    return ob
+
+
 def link(ob):
     bpy.context.scene.collection.objects.link(ob)
     return ob
@@ -380,8 +418,8 @@ def seating():
                 if abs(y) < 5:
                     continue
                 seat(sx * x, y, -sx * math.pi / 2, p_fan=0.8)
-    c = join('CourtsideChairs', chairs)
-    f = join('CourtsideFans', fans)
+    c = to_palette(join('CourtsideChairs', chairs), 'ChairColors', 0.55)
+    f = to_palette(join('CourtsideFans', fans), 'FanColors', 0.72)
     return [c, f]
 
 
@@ -586,7 +624,7 @@ def main():
     out = os.path.join(ROOT, 'site', 'assets', 'court.glb')
     bpy.ops.object.select_all(action='SELECT')
     bpy.ops.export_scene.gltf(filepath=out, export_format='GLB', use_selection=True,
-                              export_image_format='JPEG', export_jpeg_quality=88,
+                              export_image_format='AUTO', export_jpeg_quality=88,   # PNG stays PNG (the crowd palettes must not blur)
                               export_yup=True, export_apply=True, export_animations=False,
                               export_lights=False, export_cameras=False)
     print('exported', out, os.path.getsize(out) // 1024, 'KB')

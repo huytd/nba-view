@@ -197,6 +197,12 @@ Results append to `screenshots/metrics.jsonl`.
 
 ## Notes
 
+- Draw calls: the courtside fans and chairs are one mesh each, coloured through a small palette
+  texture (`to_palette` in build_court.py), and do not cast shadows; a player's eyes, brows and
+  laces are on layer 1, so the shadow and floor-reflection passes skip them. A frame of the
+  broadcast view is about 440 draw calls and 2.2M triangles over all passes (shadow, reflection,
+  main, bloom).
+
 - File size: the court GLB is 9.7 MB, mostly the 4096×2048 floor texture and the stands. GitHub
   Pages serves it fine; for a host with a lower limit the
   floor can go to 2048×1024 and Draco compression can be added.

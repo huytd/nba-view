@@ -27,6 +27,8 @@ async def main(label):
 
             async def route(r):
                 u = r.request.url
+                if 'three@0.128.0/' in u:     # any three r128 file the page loads, from the local copy
+                    return await r.fulfill(path=V + '/' + u.split('three@0.128.0/')[1], content_type='text/javascript')
                 for k, v in MAP.items():
                     if u.endswith(k):
                         return await r.fulfill(path=V + v, content_type='text/javascript')

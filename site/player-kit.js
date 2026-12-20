@@ -39,7 +39,7 @@
     kit.court.traverse(o => {
       if (!o.isMesh) return;
       o.receiveShadow = true;
-      if (/Stanchion|Rim|Net|Chairs|Fans|Table|Backboard/.test(o.name)) o.castShadow = true;
+      if (/Stanchion|Rim|Net|Table|Backboard/.test(o.name)) o.castShadow = true;   // not the courtside crowd: off the lit floor, its shadows do not show
       const m = o.material;
       if (m && m.name === 'Glass') { m.depthWrite = false; o.renderOrder = 2; }
       if (m && m.map) m.map.anisotropy = 8;
@@ -97,6 +97,9 @@
       this.root.traverse(o => {
         if (!o.isMesh) return;
         o.frustumCulled = false;    // skinned bounds do not follow jumps
+        // details too small to show in a shadow or a floor reflection: layer 1 is drawn by the
+        // main camera only (shadow and reflection cameras see layer 0), saving two draws each
+        if (/^(Eye|Iris|Brows|Laces)$/.test((Array.isArray(o.material) ? o.material[0] : o.material).name)) o.layers.set(1);
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         const out = mats.map(m => {
           if (cache[m.name]) return cache[m.name];

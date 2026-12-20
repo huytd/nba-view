@@ -2,8 +2,7 @@
 
 Stylized ("toy") arena and basketball player for the replay, built in Blender 4.5 from Python
 scripts. The scripts are the source; the `.blend` and `.glb` files are their output and can be
-rebuilt at any time. The replay page (`site/index.html`) does not use these yet. Wiring them in
-is the next step.
+rebuilt at any time. The replay page (`site/index.html`) uses them; see "In the replay" below.
 
 ## Files
 
@@ -134,10 +133,36 @@ the cloth. Animation is generated in `anim_clips.py`: two-bone IK for arms and l
 generator whose foot speed matches the ground at plant and lift, a floor-contact solver, and hand
 targets locked to the ball while it is held.
 
-## Notes for the integration step
+## In the replay
 
-- File size: the court GLB is 9.7 MB, mostly the 4096×2048 floor texture and the stands. If the
-  hosting limit is a problem, the floor can go to 2048×1024 and Draco compression can be added.
+`site/index.html` loads the arena and players next to the tracking data. If the GLBs cannot
+load, it keeps the drawn court and cylinder markers. What each player does comes from the data:
+
+- **Movement.** Ground speed (from positions 5 frames either side) and direction relative to
+  where the player looks pick walk / jog / sprint, a defensive slide or a backpedal, played at
+  `speed / clip speed` so the feet keep pace. Ball handlers look at the basket they attack (found
+  from where each team shot in each half), everyone else at the ball. A new mode has to hold for
+  0.18 s before it switches, so the clips do not flicker.
+- **Standing.** The ball handler dribbles (ball below 2.4 ft in the last half second) or holds;
+  defenders within 30 ft of the basket they defend take the defensive stance; others idle.
+- **Events**, found once when the game loads:
+  - shots from `meta.json` play jumpshot, layup (under 5 ft) or freethrow (clock stopped,
+    12–17 ft), timed so the clip's release is the release frame in the data;
+  - a rebound is the first player to reach the ball after a shot, taking it above 6 ft;
+  - a pass is possession moving to a teammate within 1.8 s with the ball staying below 12 ft.
+  Event clips are driven by game time, so scrubbing and speed changes stay in sync. A pass while
+  running plays on the upper body only, over the running legs.
+- **Ball.** It follows the data, except while a clip holds it close to where the data has it;
+  then it sits in the hands (or follows the clip's dribble) and hands back at release.
+- The roof, scoreboard and arena lights hide when the camera is above them (overhead view).
+
+`window.REPLAY` exposes the frame time, events and per-player state for testing.
+
+## Notes
+
+- File size: the court GLB is 9.7 MB, mostly the 4096×2048 floor texture and the stands. GitHub
+  Pages serves it fine; for a host with a lower limit the
+  floor can go to 2048×1024 and Draco compression can be added.
 - The artifact host refused `.bin` files before (see HANDOFF.md). If it also refuses `.glb`,
   the GLBs can be embedded as base64 text, the same way `frames.gz.txt` is.
 - Blender MCP was not available in the session that built these, so Blender was driven

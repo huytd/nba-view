@@ -139,12 +139,17 @@ header p{margin:4px 0 0;color:var(--mute);font-size:15px;max-width:70ch}
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/environments/RoomEnvironment.js"></script>
+<script src="player-kit.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const TEAM = [{c:'#1D428A',c2:'#FFC72C',abbr:'GSW'},{c:'#860038',c2:'#FDBB30',abbr:'CLE'}];
 const HOOPS = [[5.25,25],[88.75,25]];
+const FPS = 25;
 
 $('cmp').innerHTML = [
   ['Source','ESPN / NBA play-by-play','Optical tracking (SportVU, now Hawk-Eye)'],
@@ -162,41 +167,50 @@ let t = 0, playing = false, speed = 1, cam = 'broadcast', followP = -1, trailOn 
 const view = $('view'), cv = $('cv');
 const R = new THREE.WebGLRenderer({canvas: cv, antialias: true});
 R.setPixelRatio(Math.min(devicePixelRatio, 2));
-R.shadowMap.enabled = true;
+R.outputEncoding = THREE.sRGBEncoding;
+R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.05;
+R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
 const S = new THREE.Scene();
 S.background = new THREE.Color(0x06080d);
-S.fog = new THREE.Fog(0x06080d, 120, 260);
-const C = new THREE.PerspectiveCamera(40, 1, 0.5, 600);
+const C = new THREE.PerspectiveCamera(40, 1, 0.5, 900);
 const ctl = new THREE.OrbitControls(C, cv);
-ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.49; ctl.minDistance = 8; ctl.maxDistance = 220;
+ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.49; ctl.minDistance = 6; ctl.maxDistance = 120;
 ctl.target.set(0, 3, 0);
+const srgb = hex => new THREE.Color(hex).convertSRGBToLinear();
 
-S.add(new THREE.HemisphereLight(0xdfe6ff, 0x2a1d10, 0.75));
-const sun = new THREE.DirectionalLight(0xffffff, 0.75);
-sun.position.set(-20, 70, 30); sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, {left:-55, right:55, top:35, bottom:-35, near:10, far:160});
+// arena lighting: soft sky fill, one shadow-casting key from the roof, two weak fills, and an
+// image-based environment so the cloth, shoes and glass pick up soft reflections
+S.add(new THREE.HemisphereLight(0xf4f6ff, 0x4a3a28, 0.55));
+const sun = new THREE.DirectionalLight(0xfff4e6, 1.25);
+sun.position.set(-18, 90, 30); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
+Object.assign(sun.shadow.camera, {left:-55, right:55, top:34, bottom:-34, near:20, far:160});
 S.add(sun);
+for (const [x, z] of [[40, -40], [-40, 40]]) { const f = new THREE.DirectionalLight(0xe8eeff, 0.35); f.position.set(x, 50, z); S.add(f); }
+try { S.environment = new THREE.PMREMGenerator(R).fromScene(new THREE.RoomEnvironment(), 0.04).texture; } catch (e) {}
 
 const P = (x, y) => [x - 47, y - 25];
+// Simple drawn court, shown until the 3D arena (assets/court.glb) has loaded, or if it cannot load.
+const legacy = new THREE.Group(); S.add(legacy);
 {
+  const L = c => new THREE.MeshLambertMaterial({color: srgb(c)});
   const cw = document.createElement('canvas'); cw.width = 2048; cw.height = 1100;
   const g = cw.getContext('2d');
   g.fillStyle = '#c99a62'; g.fillRect(0, 0, cw.width, cw.height);
   for (let y = 0; y < cw.height; y += 11) for (let x = -Math.random()*300; x < cw.width; x += 180 + Math.random()*220) {
     const l = 52 + Math.random()*10; g.fillStyle = `hsl(31,48%,${l}%)`; g.fillRect(x, y, 400, 10);
   }
-  const tex = new THREE.CanvasTexture(cw); tex.anisotropy = 8;
+  const tex = new THREE.CanvasTexture(cw); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(94, 50), new THREE.MeshLambertMaterial({map: tex}));
-  floor.rotation.x = -Math.PI/2; floor.receiveShadow = true; S.add(floor);
-  const apron = new THREE.Mesh(new THREE.PlaneGeometry(130, 80), new THREE.MeshLambertMaterial({color: 0x1D2C55}));
-  apron.rotation.x = -Math.PI/2; apron.position.y = -0.02; apron.receiveShadow = true; S.add(apron);
+  floor.rotation.x = -Math.PI/2; floor.receiveShadow = true; legacy.add(floor);
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(130, 80), L('#1D2C55'));
+  apron.rotation.x = -Math.PI/2; apron.position.y = -0.02; apron.receiveShadow = true; legacy.add(apron);
   for (const s of [-1, 1]) {
-    const pt = new THREE.Mesh(new THREE.PlaneGeometry(19, 16), new THREE.MeshLambertMaterial({color: 0x1D428A}));
-    pt.rotation.x = -Math.PI/2; pt.position.set(s*(47-9.5), 0.01, 0); pt.receiveShadow = true; S.add(pt);
+    const pt = new THREE.Mesh(new THREE.PlaneGeometry(19, 16), L('#1D428A'));
+    pt.rotation.x = -Math.PI/2; pt.position.set(s*(47-9.5), 0.01, 0); pt.receiveShadow = true; legacy.add(pt);
   }
-  const cc = new THREE.Mesh(new THREE.CircleGeometry(6, 48), new THREE.MeshLambertMaterial({color: 0x1D428A}));
-  cc.rotation.x = -Math.PI/2; cc.position.y = 0.01; S.add(cc);
+  const cc = new THREE.Mesh(new THREE.CircleGeometry(6, 48), L('#1D428A'));
+  cc.rotation.x = -Math.PI/2; cc.position.y = 0.01; legacy.add(cc);
   const segs = [];
   const poly = pts => { for (let i = 0; i < pts.length - 1; i++) segs.push(...pts[i], ...pts[i+1]); };
   const arc = (cx, cy, r, a0, a1, n = 48) => { const o = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1-a0)*i/n; o.push(P(cx + r*Math.cos(a), cy + r*Math.sin(a))); } return o; };
@@ -214,26 +228,22 @@ const P = (x, y) => [x - 47, y - 25];
   }
   const v = []; for (let i = 0; i < segs.length; i += 2) v.push(segs[i], 0.03, segs[i+1]);
   const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-  S.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({color: 0xffffff})));
+  legacy.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({color: 0xffffff})));
 
   const glass = new THREE.MeshLambertMaterial({color: 0xffffff, transparent: true, opacity: 0.35});
-  const steel = new THREE.MeshLambertMaterial({color: 0x30384a});
+  const steel = L('#30384a');
   for (const [hx] of HOOPS) {
     const s = hx < 47 ? -1 : 1, x = hx - 47;
-    const bb = new THREE.Mesh(new THREE.BoxGeometry(0.15, 3.5, 6), glass); bb.position.set(x + s*1.25, 11.25, 0); S.add(bb);
-    const fr = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.5, 2), new THREE.MeshBasicMaterial({color: 0xffffff, wireframe: true})); fr.position.set(x + s*1.2, 10.6, 0); S.add(fr);
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.06, 8, 32), new THREE.MeshLambertMaterial({color: 0xff5a1f})); rim.rotation.x = Math.PI/2; rim.position.set(x, 10, 0); S.add(rim);
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(5, 0.4, 0.4), steel); arm.position.set(x + s*3.8, 11, 0); S.add(arm);
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.6, 11, 0.6), steel); post.position.set(x + s*6.2, 5.5, 0); post.castShadow = true; S.add(post);
-    const base = new THREE.Mesh(new THREE.BoxGeometry(3, 2, 4), steel); base.position.set(x + s*7, 1, 0); S.add(base);
+    const bb = new THREE.Mesh(new THREE.BoxGeometry(0.15, 3.5, 6), glass); bb.position.set(x + s*1.25, 11.25, 0); legacy.add(bb);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.06, 8, 32), L('#ff5a1f')); rim.rotation.x = Math.PI/2; rim.position.set(x, 10, 0); legacy.add(rim);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(5, 0.4, 0.4), steel); arm.position.set(x + s*3.8, 11, 0); legacy.add(arm);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.6, 11, 0.6), steel); post.position.set(x + s*6.2, 5.5, 0); post.castShadow = true; legacy.add(post);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(3, 2, 4), steel); base.position.set(x + s*7, 1, 0); legacy.add(base);
   }
 }
 
-const bodyGeo = new THREE.CylinderGeometry(0.95, 0.8, 5.4, 20), headGeo = new THREE.SphereGeometry(0.55, 16, 12);
 const ringGeo = new THREE.RingGeometry(1.5, 1.9, 40);
-const mats = TEAM.map(T => new THREE.MeshLambertMaterial({color: T.c}));
-const headMat = new THREE.MeshLambertMaterial({color: 0x2b2f38});
-const ringMat = new THREE.MeshBasicMaterial({color: 0xFF8A3D, side: THREE.DoubleSide});
+const ringMat = new THREE.MeshBasicMaterial({color: srgb('#FF8A3D'), side: THREE.DoubleSide});
 function numSprite(txt, T) {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d');
@@ -241,30 +251,264 @@ function numSprite(txt, T) {
   g.lineWidth = 6; g.strokeStyle = T.c2; g.stroke();
   g.fillStyle = T.c2; g.font = '700 68px "Barlow Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(txt, 64, 68);
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(c), depthTest: false}));
-  sp.scale.set(2.4, 2.4, 1); sp.renderOrder = 5; return sp;
+  const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding;
+  // constant size on screen, so the badges stay readable far away and small in close-ups
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: tex, depthTest: false, toneMapped: false, sizeAttenuation: false}));
+  sp.scale.set(0.03, 0.03, 1); sp.renderOrder = 5; return sp;
 }
-const pm = [];
+
+// ---------------------------------------------------------------------------------------------
+// 3D players (assets/player.glb via player-kit.js). Each player's clip comes from the tracking
+// data: speed and direction relative to the ball pick the movement clip, the ball handler
+// dribbles or holds, and detected shots, passes and rebounds play their clip timed so the
+// release or catch lands on the frame where it happens in the data.
+// ---------------------------------------------------------------------------------------------
+let kit = null;
+const pm = [], ST = [];          // pm[r]: group placed on the floor; ST[r]: animation state
+const UPPER = /^(spine|spine1|spine2|neck|head|clavicle_.|upperarm_.|forearm_.|forearm_twist_.|hand_.|fingers_.|thumb_.|ball)\./;
+const HEIGHT = {G: 6.35, F: 6.7, C: 6.95};
+const posHeight = pos => { const h = String(pos || 'F').split('-').map(k => HEIGHT[k] || 6.6); return h.reduce((a, b) => a + b, 0) / h.length; };
+
 function buildPlayers() {
+  const legacyBody = new THREE.CylinderGeometry(0.95, 0.8, 5.4, 20), legacyHead = new THREE.SphereGeometry(0.55, 16, 12);
   roster.forEach((p, i) => {
     const T = TEAM[p.team], g = new THREE.Group();
-    const b = new THREE.Mesh(bodyGeo, mats[p.team]); b.position.y = 2.7; b.castShadow = true; g.add(b);
-    const h = new THREE.Mesh(headGeo, headMat); h.position.y = 5.95; h.castShadow = true; g.add(h);
-    const s = numSprite(p.jersey, T); s.position.y = 8.1; g.add(s);
+    if (kit) {
+      const pl = new PlayerKit.Player(kit, {team: PlayerKit.TEAMS[T.abbr], number: p.jersey, name: p.last, seed: i * 7 + p.team, height: posHeight(p.pos)});
+      g.add(pl.root);
+      const up = {};
+      for (const n of ['pass', 'dribble']) {
+        const a = pl.mixer.clipAction(kit.upper[n]); a.setEffectiveWeight(0); a.play(); a.timeScale = 1; up[n] = a;
+      }
+      pl.play('idle', {fade: 0});
+      ST[i] = {pl, up, mode: 'idle', pend: null, pendT: 0, yaw: 0, ow: 0, oName: null};
+    } else {
+      const mat = new THREE.MeshLambertMaterial({color: srgb(T.c)});
+      const b = new THREE.Mesh(legacyBody, mat); b.position.y = 2.7; b.castShadow = true; g.add(b);
+      const h = new THREE.Mesh(legacyHead, new THREE.MeshLambertMaterial({color: srgb('#2b2f38')})); h.position.y = 5.95; h.castShadow = true; g.add(h);
+    }
+    const s = numSprite(p.jersey, T); s.position.y = kit ? 8.3 : 8.1; g.add(s);
     const r = new THREE.Mesh(ringGeo, ringMat); r.rotation.x = -Math.PI/2; r.position.y = 0.05; r.visible = false; g.add(r);
     g.visible = false; g.userData.ring = r; S.add(g); pm[i] = g;
   });
 }
-const ballM = new THREE.Mesh(new THREE.SphereGeometry(0.62, 20, 14), new THREE.MeshLambertMaterial({color: 0xe0661b, emissive: 0x3a1200}));
+
+function setupKit(k) {
+  kit = k;
+  S.remove(legacy);
+  S.add(kit.court);
+  // the ball is placed by the tracking data, so it lives at the scene root
+  S.attach(kit.ball); kit.ball.castShadow = true;
+  ballM.visible = false; ballM = kit.ball;
+  kit.high = [];
+  kit.court.traverse(o => { if (/^(Roof|Scoreboard|ArenaLights)/.test(o.name)) kit.high.push(o); });
+  // upper-body versions of some clips, layered over running or sliding legs
+  kit.upper = {};
+  for (const n of ['pass', 'dribble']) {
+    const c = kit.clips[n];
+    kit.upper[n] = new THREE.AnimationClip(n + '_upper', c.duration, c.tracks.filter(tr => UPPER.test(tr.name)));
+  }
+}
+
+// --- per-frame lookups into the tracking arrays -------------------------------------------------
+function framePos(i, k) { return [pxy[(i*10+k)*2]/100, pxy[(i*10+k)*2+1]/100]; }
+function slotOf(i, r) { for (let k = 0; k < 10; k++) if (pid[i*10+k] === r) return k; return -1; }
+const contiguous = (a, b) => qA[a] === qA[b] && Math.abs(gcA[a] - gcA[b]) < 5 * Math.abs(b - a) + 5;
+// Ground velocity (ft/s) of roster player r around frame i, from positions 5 frames either side.
+function velocity(i, r) {
+  let a = Math.max(0, i - 5), b = Math.min(N - 1, i + 5);
+  while (a < i && (!contiguous(a, i) || slotOf(a, r) < 0)) a++;
+  while (b > i && (!contiguous(i, b) || slotOf(b, r) < 0)) b--;
+  if (b <= a) return [0, 0];
+  const ka = slotOf(a, r), kb = slotOf(b, r);
+  const [x1, y1] = framePos(a, ka), [x2, y2] = framePos(b, kb), dt = (b - a) / FPS;
+  return [(x2 - x1) / dt, (y2 - y1) / dt];
+}
+
+// --- events found once from the whole game: shots (meta), passes, rebounds -----------------------
+let H, possTeam, events, attack;
+function analyse() {
+  // ball handler: nearest player within 3.5 ft while the ball is below 8.5 ft
+  H = new Int16Array(N).fill(-1); possTeam = new Int8Array(N).fill(-1);
+  let last = -1;
+  for (let i = 0; i < N; i++) {
+    const bx = ball[i*3]/100, by = ball[i*3+1]/100, bz = ball[i*3+2]/100;
+    let best = -1, bd = 3.5;
+    if (bz < 8.5) for (let k = 0; k < 10; k++) {
+      const r = pid[i*10+k]; if (r === 255) continue;
+      const [x, y] = framePos(i, k), d = Math.hypot(x - bx, y - by);
+      if (d < bd) { bd = d; best = r; }
+    }
+    H[i] = best;
+    if (best >= 0) last = roster[best].team;
+    possTeam[i] = last;
+  }
+  // which basket each team attacks in each half, from where its shots went
+  const votes = [[[0, 0], [0, 0]], [[0, 0], [0, 0]]];
+  for (const s of meta.shots) {
+    if (s.shooter == null || !roster[s.shooter]) continue;
+    votes[roster[s.shooter].team][s.q <= 2 ? 0 : 1][ball[s.f*3]/100 < 47 ? 0 : 1]++;
+  }
+  attack = votes.map(team => team.map(v => v[0] === v[1] ? -1 : v[0] > v[1] ? 0 : 1));
+  for (let h = 0; h < 2; h++) for (let tm = 0; tm < 2; tm++) if (attack[tm][h] < 0) attack[tm][h] = attack[1-tm][h] >= 0 ? 1 - attack[1-tm][h] : (tm + h) % 2;
+
+  events = roster.map(() => []);
+  const C = kit.meta.clips;
+  const add = (r, clip, at, key, extra) => {
+    const start = at - C[clip][key] * FPS, end = start + C[clip].duration * FPS;
+    events[r].push({clip, start, end, at, ...extra});
+  };
+  const shotFrames = [];
+  for (const s of meta.shots) {
+    shotFrames.push(s.f);
+    if (s.shooter == null || !roster[s.shooter]) continue;
+    const ft = s.f >= 50 && gcA[s.f] === gcA[s.f - 50] && s.dist > 12 && s.dist < 17;
+    const clip = ft ? 'freethrow' : s.dist < 5 ? 'layup' : 'jumpshot';
+    const hoop = ball[s.f*3]/100 < 47 ? 0 : 1;
+    add(s.shooter, clip, s.f, 'release', {hoop, prio: 3});
+    // rebound: the first player to reach the ball after the shot, if he takes it above 6 ft
+    for (let g = s.f + 12; g < Math.min(N, s.f + 125); g++) {
+      if (!contiguous(s.f, g)) break;
+      if (H[g] < 0) continue;
+      if (ball[g*3+2]/100 > 6.0) add(H[g], 'rebound', g, 'catch', {hoop, prio: 2});
+      break;
+    }
+  }
+  // passes: possession moves to a teammate with the ball staying low in between
+  const runs = [];
+  for (let i = 0; i < N; i++) {
+    if (H[i] < 0) continue;
+    const r0 = runs[runs.length - 1];
+    if (r0 && r0.r === H[i] && i - r0.e <= 3) r0.e = i; else runs.push({r: H[i], s: i, e: i});
+  }
+  let sf = 0;
+  for (let k = 1; k < runs.length; k++) {
+    const A = runs[k-1], B = runs[k], gap = B.s - A.e;
+    if (A.r === B.r || roster[A.r].team !== roster[B.r].team || gap < 3 || gap > 45 || A.e - A.s < 8) continue;
+    if (!contiguous(A.e, B.s)) continue;
+    while (sf < shotFrames.length && shotFrames[sf] < A.e - 15) sf++;
+    if (sf < shotFrames.length && shotFrames[sf] <= B.s) continue;
+    let top = 0; for (let i = A.e; i <= B.s; i++) top = Math.max(top, ball[i*3+2]/100);
+    if (top > 12) continue;
+    add(A.r, 'pass', A.e - 2, 'release', {to: B.r, prio: 1});
+  }
+  events.forEach(ev => ev.sort((a, b) => a.start - b.start));
+}
+function activeEvent(r, tt) {
+  let best = null;
+  for (const e of events[r]) {
+    if (e.start > tt) break;
+    if (tt < e.end && (!best || e.prio > best.prio || (e.prio === best.prio && e.start > best.start))) best = e;
+  }
+  return best;
+}
+
+// --- animation driver ---------------------------------------------------------------------------
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+function setClip(st, name, {rate = 1, time = null, fade = 0.2, snap = false} = {}) {
+  const pl = st.pl, a = pl.actions[name];
+  if (pl.currentName !== name) {
+    if (snap) {
+      for (const k in pl.actions) if (pl.actions[k] !== a) pl.actions[k].stop();
+      a.reset().setEffectiveWeight(1).play();
+      pl.current = a; pl.currentName = name;
+    } else pl.play(name, {fade});
+  }
+  const cur = pl.current;
+  if (time != null) { cur.timeScale = 0; cur.time = Math.max(0, Math.min(cur.getClip().duration - 1e-3, time)); }
+  else cur.timeScale = rate;
+}
+function overlay(st, name, time, dtp, snap) {
+  // upper body from `name` over whatever the legs do; weight 30 vs 1 gives it ~97% of the blend
+  const want = name ? 30 : 0;
+  if (name && st.oName !== name) { if (st.oName) st.up[st.oName].setEffectiveWeight(0); st.oName = name; if (!snap) st.ow = 0; }
+  st.ow = snap ? want : st.ow + (want - st.ow) * Math.min(1, dtp * 12);
+  if (!name && st.ow < 0.05 && st.oName) { st.up[st.oName].setEffectiveWeight(0); st.oName = null; st.ow = 0; }
+  if (!st.oName) return;
+  const a = st.up[st.oName];
+  a.setEffectiveWeight(st.ow);
+  if (time != null) { a.timeScale = 0; a.time = Math.max(0, Math.min(a.getClip().duration - 1e-3, time)); } else a.timeScale = 1;
+}
+
+function hoopXY(h) { return HOOPS[h]; }
+function drive(r, i, x, y, bx, by, dtp, snap) {
+  const st = ST[r], pl = st.pl, C = kit.meta.clips, team = roster[r].team;
+  const half = qA[i] <= 2 ? 0 : 1;
+  const [vx, vy] = velocity(i, r);
+  const sp = Math.hypot(vx, vy) / pl.scale;
+  const ev = activeEvent(r, t);
+  const handler = H[i] === r;
+  let dribbling = false;
+  if (handler) for (let k = Math.max(0, i - 14); k <= i; k++) if (ball[k*3+2]/100 < 2.4) { dribbling = true; break; }
+
+  // what to look at when not simply running forward
+  let fx, fy;
+  if (ev && ev.hoop != null) [fx, fy] = hoopXY(ev.hoop);
+  else if (ev && ev.to != null) { const k = slotOf(Math.floor(ev.at), ev.to); [fx, fy] = k >= 0 ? framePos(Math.floor(ev.at), k) : [bx, by]; }
+  else if (handler) [fx, fy] = hoopXY(attack[team][half]);
+  else [fx, fy] = [bx, by];
+  const look = Math.atan2(fx - x, fy - y);
+
+  // movement mode from speed and direction of travel relative to where the player looks
+  let mode, yawWant = look, rate = 1;
+  const travel = Math.atan2(vx, vy), rel = wrap(travel - look);
+  if (sp < 1.1) mode = 'stand';
+  else if (sp > 10 || Math.abs(rel) < 0.95) { mode = 'run'; yawWant = travel; }
+  else if (Math.abs(rel) > 2.2 && sp < 8) mode = 'backpedal';
+  else if (sp < 8) mode = rel > 0 ? 'slide_left' : 'slide_right';
+  else { mode = 'run'; yawWant = travel; }
+  if (mode === 'slide_left' || mode === 'slide_right') {
+    // pick the side from travel in the body's own frame (model left is +X at yaw 0)
+    const lx = vx * Math.cos(look) - vy * Math.sin(look);
+    mode = lx > 0 ? 'slide_left' : 'slide_right';
+  }
+  // hysteresis: a new mode must persist for 0.18 s of game time
+  if (snap || mode === st.mode) { st.mode = mode; st.pend = null; }
+  else if (st.pend !== mode) { st.pend = mode; st.pendT = 0; }
+  else if ((st.pendT += dtp) > 0.18) { st.mode = mode; st.pend = null; }
+  mode = st.mode;
+  yawWant = mode === 'run' && (!ev || (ev.clip === 'pass' && sp >= 5)) ? travel : look;
+
+  let clip, oName = null, oTime = null, time = null;
+  if (ev && (ev.clip !== 'pass' || sp < 5)) {
+    clip = ev.clip; time = (t - ev.start) / FPS;
+  } else {
+    if (mode === 'stand') {
+      if (handler) clip = dribbling ? 'dribble' : 'hold';
+      else {
+        const offense = possTeam[i] === team;
+        const [hx, hy] = hoopXY(attack[1 - team][half]);       // the basket this player defends
+        clip = !offense && Math.hypot(x - hx, y - hy) < 30 ? 'defense' : 'idle';
+      }
+    } else if (mode === 'run') {
+      clip = sp < 5 ? 'walk' : sp < 11.5 ? 'jog' : 'sprint';
+      if (handler && dribbling && clip === 'jog') clip = 'dribble_run';
+      else if (handler && dribbling) oName = 'dribble';
+      rate = Math.max(0.6, Math.min(1.7, sp / C[clip].speed));
+    } else {
+      clip = mode;
+      rate = Math.max(0.6, Math.min(1.8, sp / C[clip].speed));
+      if (handler && dribbling) oName = 'dribble';
+    }
+    if (ev) { oName = ev.clip; oTime = (t - ev.start) / FPS; }   // pass while moving
+  }
+  setClip(st, clip, {rate, time, snap, fade: time != null ? 0.12 : 0.22});
+  overlay(st, oName, oTime, dtp, snap);
+
+  st.yaw = snap ? yawWant : st.yaw + wrap(yawWant - st.yaw) * Math.min(1, dtp * 9);
+  pl.root.rotation.y = st.yaw;
+}
+
+let ballM = new THREE.Mesh(new THREE.SphereGeometry(0.62, 20, 14), new THREE.MeshLambertMaterial({color: srgb('#e0661b'), emissive: srgb('#3a1200')}));
 ballM.castShadow = true; S.add(ballM);
 const TL = 30, trailPos = new Float32Array(TL*3);
 const trailGeo = new THREE.BufferGeometry(); trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
-const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color: 0xFF8A3D, transparent: true, opacity: 0.85})); S.add(trail);
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color: srgb('#FF8A3D'), transparent: true, opacity: 0.85, toneMapped: false})); S.add(trail);
 
 const CAMS = {
   broadcast: {p: [0, 34, 78], t: [0, 2, 0]},
-  overhead: {p: [0, 120, 0.1], t: [0, 0, 0]},
-  baseline: {p: [-66, 18, 0], t: [10, 4, 0]}
+  overhead: {p: [0, 95, 0.1], t: [0, 0, 0]},
+  baseline: {p: [-62, 14, 13], t: [8, 4, -2]}
 };
 let tween = null;
 function setCam(name) {
@@ -286,16 +530,23 @@ C.position.set(...CAMS.broadcast.p);
 const fmt = ds => { const s = ds/10, m = Math.floor(s/60); return m + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
 const fmtSc = v => v === 65535 ? '—' : (v/10 < 10 ? (v/10).toFixed(1) : String(Math.floor(v/10)));
 
-function framePos(i, k) { return [pxy[(i*10+k)*2]/100, pxy[(i*10+k)*2+1]/100]; }
-let lastLineupKey = '', handler = -1, lastShotIdx = -2;
+let lastLineupKey = '', handler = -1, lastShotIdx = -2, lastT = -1, bw = 0, bwOwner = -1;
+const tmpV = new THREE.Vector3();
 
-function render(now) {
+function render(now, dt) {
   const i = Math.max(0, Math.min(N - 1, Math.floor(t)));
   const j = Math.min(N - 1, i + 1);
   const f = (qA[i] === qA[j] && Math.abs(gcA[i] - gcA[j]) < 5) ? t - i : 0;
   const bi = i*3, bj = j*3;
   const bx = (ball[bi] + (ball[bj]-ball[bi])*f)/100, by = (ball[bi+1] + (ball[bj+1]-ball[bi+1])*f)/100, bz = (ball[bi+2] + (ball[bj+2]-ball[bi+2])*f)/100;
-  ballM.position.set(bx - 47, Math.max(0.6, bz), by - 25);
+  const ballR = kit ? 0.39 : 0.6;
+  const dataBall = new THREE.Vector3(bx - 47, Math.max(ballR, bz), by - 25);
+
+  // game seconds that passed since the last frame; a jump (scrub, skip) snaps poses instead
+  const jump = Math.abs(t - lastT) > 12 || lastT < 0;
+  const dtp = playing ? dt * speed : 0;
+  const snap = kit && (jump || (!playing && t !== lastT));
+  lastT = t;
 
   const on = new Set();
   let best = -1, bd = 3.5;
@@ -304,13 +555,33 @@ function render(now) {
     on.add(r);
     let [x, y] = framePos(i, k);
     if (f) for (let m = 0; m < 10; m++) if (pid[j*10+m] === r) { const [x2, y2] = framePos(j, m); x += (x2-x)*f; y += (y2-y)*f; break; }
+    if (kit && !pm[r].visible) ST[r].mode = null;
     pm[r].position.set(x - 47, 0, y - 25); pm[r].visible = true;
+    if (kit) drive(r, i, x, y, bx, by, dtp, snap || ST[r].mode === null);
     const d = Math.hypot(x - bx, y - by); if (bz < 8.5 && d < bd) { bd = d; best = r; }
   }
   pm.forEach((g, r) => { if (!on.has(r)) g.visible = false; g.userData.ring.visible = r === followP; });
 
+  if (kit) {
+    for (const r of on) ST[r].pl.update(dtp);
+    // the ball sits in the hands while a clip holds it near where the data has it
+    let owner = -1;
+    for (const r of on) { const ev = activeEvent(r, t); if (ev && ev.clip !== 'rebound' && t < ev.at) owner = r; }
+    if (owner < 0 && H[i] >= 0 && on.has(H[i])) owner = H[i];
+    let want = 0;
+    if (owner >= 0) pm[owner].updateMatrixWorld(true);
+    if (owner >= 0 && ST[owner].pl.ballInHand(tmpV) && tmpV.distanceTo(dataBall) < 4.5) want = 1;
+    if (owner !== bwOwner) { if (!snap && want) bw = 0; bwOwner = owner; }
+    bw = snap ? want : bw + (want - bw) * Math.min(1, dtp * 10);
+    ballM.position.copy(dataBall);
+    if (bw > 0.001 && owner >= 0 && ST[owner].pl.ballInHand(tmpV)) ballM.position.lerp(tmpV, bw);
+    // roof, scoreboard and lights hide when the camera is above them
+    const high = C.position.y > 44;
+    kit.high.forEach(o => { o.visible = !high; });
+  } else ballM.position.copy(dataBall);
+
   if (trailOn) {
-    for (let k = 0; k < TL; k++) { const s = Math.max(0, i - (TL-1-k)) * 3; trailPos[k*3] = ball[s]/100 - 47; trailPos[k*3+1] = Math.max(0.6, ball[s+2]/100); trailPos[k*3+2] = ball[s+1]/100 - 25; }
+    for (let k = 0; k < TL; k++) { const s = Math.max(0, i - (TL-1-k)) * 3; trailPos[k*3] = ball[s]/100 - 47; trailPos[k*3+1] = Math.max(ballR, ball[s+2]/100); trailPos[k*3+2] = ball[s+1]/100 - 25; }
     trailPos[(TL-1)*3] = ballM.position.x; trailPos[(TL-1)*3+1] = ballM.position.y; trailPos[(TL-1)*3+2] = ballM.position.z;
     trailGeo.attributes.position.needsUpdate = true;
   }
@@ -353,7 +624,7 @@ $('lineups').addEventListener('click', e => {
   if (followP === r) { followP = -1; setCam('broadcast'); return; }
   followP = r; cam = 'player';
   document.querySelectorAll('[data-cam]').forEach(x => x.setAttribute('aria-pressed', 'false'));
-  const p = pm[r].position; flyTo([p.x, 26, p.z + 40], [p.x, 3, p.z]);
+  const p = pm[r].position; flyTo([p.x, 20, p.z + 30], [p.x, 3, p.z]);
   markLineup();
 });
 
@@ -387,8 +658,8 @@ function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min(0.1, (now - prev)/1000); prev = now;
   if (!N) { ctl.update(); R.render(S, C); return; }
-  if (playing) { t += dt * 25 * speed; if (t >= N - 1) { t = N - 1; setPlay(false); } }
-  render(now);
+  if (playing) { t += dt * FPS * speed; if (t >= N - 1) { t = N - 1; setPlay(false); } }
+  render(now, dt);
 }
 requestAnimationFrame(loop);
 
@@ -404,18 +675,26 @@ async function getBytes(url) {
 }
 
 (async () => {
+  // the 3D arena and players load alongside the tracking data; without them the page falls
+  // back to the drawn court and simple player markers
+  const kitP = window.PlayerKit ? PlayerKit.load('assets/').catch(e => { console.warn('3D assets unavailable:', e); return null; }) : Promise.resolve(null);
   try {
     meta = await (await fetch('meta.json')).json();
     roster = meta.roster;
     const buf = await getBytes('frames.gz.txt');
-    N = new DataView(buf).getUint32(0, true);
+    N = 0;
+    const n = new DataView(buf).getUint32(0, true);
     let o = 4;
-    ball = new Int16Array(buf, o, N*3); o += N*6;
-    pxy = new Int16Array(buf, o, N*20); o += N*40;
-    gcA = new Uint16Array(buf, o, N); o += N*2;
-    scA = new Uint16Array(buf, o, N); o += N*2;
-    pid = new Uint8Array(buf, o, N*10); o += N*10;
-    qA = new Uint8Array(buf, o, N);
+    ball = new Int16Array(buf, o, n*3); o += n*6;
+    pxy = new Int16Array(buf, o, n*20); o += n*40;
+    gcA = new Uint16Array(buf, o, n); o += n*2;
+    scA = new Uint16Array(buf, o, n); o += n*2;
+    pid = new Uint8Array(buf, o, n*10); o += n*10;
+    qA = new Uint8Array(buf, o, n);
+    $('load').firstElementChild.firstChild.textContent = 'Loading 3D arena and players'; $('lb').textContent = '';
+    const k = await kitP;
+    N = n;
+    if (k) { setupKit(k); analyse(); }
     buildPlayers();
     scrub.max = N - 1;
     $('ticks').innerHTML = meta.shots.map(s => { const p = roster[s.shooter]; const c = p ? TEAM[p.team].c2 : '#9aa4b6';
@@ -429,10 +708,12 @@ async function getBytes(url) {
     t = Math.max(0, (meta.shots[0]?.f ?? 0) - 160);
     $('load').remove();
     cv.setAttribute('aria-label', `3D court replaying ${meta.visitor.name} at ${meta.home.name}, ${N} tracking frames`);
+    window.REPLAY = {get t() { return t; }, set t(v) { t = v; }, setPlay, get events() { return events; }, get N() { return N; }, S, C, ctl, ST, pm};
     const h = window.claude?.hot;
     if (h) { h.snapshot?.(() => ({t, speed})); h.ready?.(d => { if (d && typeof d.t === 'number') { t = d.t; speed = d.speed || 1; $('speed').value = String(speed); } }); }
     if (!reduce) setPlay(true);
   } catch (err) {
+    console.error(err);
     $('load').textContent = 'Could not load the tracking data: ' + err.message;
   }
 })();

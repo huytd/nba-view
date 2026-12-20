@@ -555,6 +555,18 @@ function analyse() {
     const rel = trueRelease(s), i0 = Math.floor(rel), zRel = (ball[i0*3+2] + ball[Math.min(N - 1, i0 + 1)*3+2]) / 200;
     s.rel = rel;
     add(s.shooter, clip, rel, 'release', {hoop, prio: 3, zRel});
+    // the contest: the nearest opponent within 7 ft, if he is not on the run, goes up with his
+    // arms high just after the release (the rebound clip's jump, peaking 0.1 s after it), facing the shooter
+    if (!ft) {
+      const i0r = Math.floor(rel), ks = slotOf(i0r, s.shooter);
+      let best = -1, bd = 7;
+      if (ks >= 0) for (let k = 0; k < 10; k++) {
+        const r = pid[i0r*10+k]; if (r === 255 || roster[r].team === roster[s.shooter].team) continue;
+        const [x, y] = framePos(i0r, k), [sx, sy] = framePos(i0r, ks), d = Math.hypot(x - sx, y - sy);
+        if (d < bd) { const [vx, vy] = velocity(i0r, r); if (Math.hypot(vx, vy) < 6) { bd = d; best = r; } }
+      }
+      if (best >= 0) add(best, 'rebound', rel + 2.5, 'catch', {to: s.shooter, prio: 2, contest: true});
+    }
     // rebound: the first player to reach the ball after the shot, if he takes it above 6 ft
     for (let g = s.f + 12; g < Math.min(N, s.f + 125); g++) {
       if (!contiguous(s.f, g)) break;
@@ -683,7 +695,13 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
       } else st.stepping = false;
     } else {
       st.stepping = false;
-      if (d > 1e-4) { const mv = Math.min(d, (Math.hypot(vx, vy) + 4) * dtp); st.anc[0] += dx / d * mv; st.anc[1] += dy / d * mv; }
+      // in a rebound or contest jump the drift is taken up in the air, where it reads as the jump's
+      // own drift; on the floor before and after, the feet hold unless 1.5 ft behind. (Shooters
+      // keep following the data: their hands carry the ball to the tracked release point.)
+      const jumping = ev && ev.clip === 'rebound';
+      st.airT = st.airborne ? (st.airT || 0) + dtp : 0;
+      const rate = jumping ? (st.airborne ? Math.hypot(vx, vy) * Math.min(1, st.airT / 0.15) + 12 * smooth(0, 0.2, st.airT) : d > 1.5 ? Math.hypot(vx, vy) + 4 : 0) : Math.hypot(vx, vy) + 4;
+      if (d > 1e-4) { const mv = Math.min(d, rate * dtp); st.anc[0] += dx / d * mv; st.anc[1] += dy / d * mv; }
       if (snap) st.anc = [x, y];
     }
   }
@@ -856,10 +874,12 @@ function footLock(r, dtp, snap) {
   const st = ST[r], pl = st.pl;
   const legs = st.legs ||= ['L', 'R'].map(sd => ({b: ['thigh_', 'shin_', 'foot_', 'toe_'].map(n => pl.root.getObjectByName(n + sd)), lock: null, off: new THREE.Vector3(), w: 0}));
   pl.root.updateMatrixWorld(true);
+  st.airborne = true;
   for (const L of legs) {
     const [Th, Sh, Ft, Toe] = L.b;
     Toe.getWorldPosition(toeA); Ft.getWorldPosition(ankA);
     const planted = toeA.y < 0.17;
+    if (toeA.y < 0.3) st.airborne = false;
     if (snap) { L.lock = null; L.w = 0; }
     if (planted) {
       if (!L.lock) L.lock = toeA.clone();

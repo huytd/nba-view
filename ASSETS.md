@@ -138,25 +138,51 @@ targets locked to the ball while it is held.
 `site/index.html` loads the arena and players next to the tracking data. If the GLBs cannot
 load, it keeps the drawn court and cylinder markers. What each player does comes from the data:
 
-- **Movement.** Ground speed (from positions 5 frames either side) and direction relative to
+- **Movement.** Positions are smoothed over ±2.5 frames. Ground speed and direction relative to
   where the player looks pick walk / jog / sprint, a defensive slide or a backpedal, played at
-  `speed / clip speed` so the feet keep pace. Ball handlers look at the basket they attack (found
-  from where each team shot in each half), everyone else at the ball. A new mode has to hold for
-  0.18 s before it switches, so the clips do not flicker.
-- **Standing.** The ball handler dribbles (ball below 2.4 ft in the last half second) or holds;
+  `speed / clip speed` (within each clip's rate range) so the feet keep pace. Gaits change with
+  hysteresis, and a new mode has to hold for 0.2 s; changes between movement clips keep the
+  stride phase. The body turns so each clip's own travel direction (forward, sideways,
+  backwards) is the real one, with a turn-rate cap. Ball handlers look at the basket they attack,
+  everyone else at the ball; defenders slide and backpedal up to 8 ft/s, others run.
+- **Feet.** Standing players stay put until the tracked position drifts 0.5 ft, then take a
+  shuffle step. A toe the clip plants is pinned where it landed and the leg bends (two-bone IK)
+  to keep it there; past 0.55 ft it is dragged rather than snapped free.
+- **Standing.** The ball handler dribbles, in phase with the bounces in the data, or holds;
   defenders within 30 ft of the basket they defend take the defensive stance; others idle.
 - **Events**, found once when the game loads:
   - shots from `meta.json` play jumpshot, layup (under 5 ft) or freethrow (clock stopped,
-    12–17 ft), timed so the clip's release is the release frame in the data;
+    12–17 ft). `meta.json`'s frame is where the ball first rises past 6.5 ft, still in the hands;
+    the clip is timed to the real release, a few frames later, where the ball starts pulling
+    away from the shooter. The toy rig lets go at 6.5 ft and real releases are near 9 ft, so the
+    shooter jumps up to 1.3 ft higher than the clip (layups 1.6) and both arms reach (IK) to carry
+    the ball toward the tracked release point, as far as they can while keeping their grip;
+  - the nearest opponent within 7 ft of a shooter, if not running, contests: the rebound clip's
+    jump peaks just after the release, facing the shooter;
   - a rebound is the first player to reach the ball after a shot, taking it above 6 ft;
   - a pass is possession moving to a teammate within 1.8 s with the ball staying below 12 ft.
   Event clips are driven by game time, so scrubbing and speed changes stay in sync. A pass while
-  running plays on the upper body only, over the running legs.
-- **Ball.** It follows the data, except while a clip holds it close to where the data has it;
-  then it sits in the hands (or follows the clip's dribble) and hands back at release.
-- The roof, scoreboard and arena lights hide when the camera is above them (overhead view).
+  running plays on the upper body only, over the running legs. In rebound and contest jumps the
+  tracked drift is taken up in the air.
+- **Ball.** Drawn from the data, the holder's hands, beside the dribbling hand at the tracked
+  height, or the shooter's hands. A change of source must hold for 0.1 s (shot and pass releases
+  go at once) and is inertialized: position and velocity carry over and the difference dies out
+  as a critically damped spring. It spins: backspin in flight (about 2 turns/s on shots), rolling
+  on the floor.
+- **Nets** stretch, recoil and sway when the ball drops through a rim in the data (110 times).
+- **Arena.** The shot clocks and the four scoreboard screens show the frame's game and shot
+  clock. The floor mirrors the players, stanchions and tables (not the crowd or overlays) with a
+  Fresnel weight; skipped on small or low-core devices. The crowd is dimmed and slightly
+  desaturated so the lit court stands out.
+- **Broadcast camera** pans with the play from the sideline like a TV main camera (a spring
+  toward the ball, pulled toward the players' centre), framing about 64 ft of court; it cuts
+  rather than pans after a scrub. The roof, scoreboard and lights hide in the overhead view.
 
-`window.REPLAY` exposes the frame time, events and per-player state for testing.
+`window.REPLAY` exposes the frame time, events and per-player state for testing, and
+`tools/measure_replay.py` (with `tools/measure.js`) steps the replay headlessly and reports
+animation metrics: planted-foot slide, clip changes, ball jerks and deviation from the data, the
+gap between a held ball and the hand, and the hand-to-ball distance at every shot's release.
+Results append to `screenshots/metrics.jsonl`.
 
 ## Notes
 

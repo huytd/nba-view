@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CLE @ GSW · 3D replay</title>
-<meta name="claude:search" content="A 3D replay of a full NBA game, Cavaliers at Warriors on Christmas 2015, built from player-tracking data: all ten players and the ball move on a 3D court at 25 frames per second. Play, scrub (shot attempts are marked on the timeline), change speed, orbit the camera or follow the ball. Like a broadcast virtual replay or a game cast with player movement.">
+<meta name="claude:search" content="A 3D replay of full NBA games, Cavaliers at Warriors: Christmas 2015 from player-tracking data, and April 2, 2026 reconstructed from the play-by-play. All ten players and the ball move on a 3D court at 25 frames per second. Play, scrub (shot attempts are marked on the timeline), change speed, orbit the camera or follow the ball. Like a broadcast virtual replay or a game cast with player movement.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=Barlow:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -104,9 +104,10 @@ body{display:flex;flex-direction:column;min-height:100svh}
 <style>
 .credit{max-width:1600px;margin:0 auto;padding:12px clamp(12px,1.5vw,16px) 24px;color:var(--mute);font-size:13px}
 .credit a{color:var(--mute)}
+.credit select{min-height:0;height:32px;margin:0 6px 4px 0;padding:0 8px;font:500 13px Barlow,sans-serif;background:var(--panel);border-color:var(--line)}
 @media (max-width:640px){.credit{padding:8px 12px 10px;font-size:12px}}
 </style>
-<p class="credit">Data: SportVU tracking, via <a href="https://github.com/linouk23/NBA-Player-Movements">NBA-Player-Movements</a></p>
+<p class="credit"><select id="game" aria-label="Game"></select> <span id="src"></span></p>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -125,6 +126,16 @@ const $ = id => document.getElementById(id);
 const TEAM = [{c:'#1D428A',c2:'#FFC72C',abbr:'GSW'},{c:'#860038',c2:'#FDBB30',abbr:'CLE'}];
 const HOOPS = [[5.25,25],[88.75,25]];
 const FPS = 25;
+// The games: the 2015 one is SportVU tracking; the 2026 one is rebuilt from the play-by-play by
+// tools/synth_game.py (real shots, lineups and timing; simulated movement between them).
+const GAMES = {
+  '2015-12-25': {dir: '', label: 'CLE @ GSW · Dec 25, 2015',
+    src: 'Data: SportVU tracking, via <a href="https://github.com/linouk23/NBA-Player-Movements">NBA-Player-Movements</a>'},
+  '2026-04-02': {dir: 'games/0022501117/', label: 'CLE @ GSW · Apr 2, 2026 (reconstructed)', reconstructed: true,
+    src: 'Rebuilt from NBA.com play-by-play: shots, lineups and timing are real; the movement is simulated.'}
+};
+const gameKey = GAMES[new URLSearchParams(location.search).get('game')] ? new URLSearchParams(location.search).get('game') : '2015-12-25';
+const GAME = GAMES[gameKey];
 
 
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1072,7 +1083,7 @@ const ro = new ResizeObserver(size); ro.observe(view); size();
 const fmt = ds => { const s = ds/10, m = Math.floor(s/60); return m + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
 const fmtSc = v => v === 65535 ? '—' : (v/10 < 10 ? (v/10).toFixed(1) : String(Math.floor(v/10)));
 
-let handler = -1, lastT = -1, bw = 0, bwOwner = -1;
+let handler = -2, lastT = -1, bw = 0, bwOwner = -1;
 const tmpV = new THREE.Vector3(), lastDataBall = new THREE.Vector3(), ballTgt = new THREE.Vector3(), ballOff = new THREE.Vector3();
 const spin = new THREE.Vector3(), spinT = new THREE.Vector3(), spinQ = new THREE.Quaternion();
 let flightT = 0, flightShot = false;
@@ -1266,6 +1277,12 @@ addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') t = Math.max(0, t - 125);
 });
 
+$('game').innerHTML = Object.entries(GAMES).map(([k, g]) => `<option value="${k}"${k === gameKey ? ' selected' : ''}>${g.label}</option>`).join('');
+$('game').onchange = e => { const u = new URL(location.href); u.searchParams.set('game', e.target.value); location.href = u.href; };
+$('src').innerHTML = GAME.src;
+document.title = `${GAME.label.split(' (')[0]} · 3D replay`;
+if (GAME.reconstructed) $('load').firstElementChild.firstChild.textContent = 'Loading game data ';
+
 let prev = performance.now();
 function loop(now) {
   requestAnimationFrame(loop);
@@ -1277,7 +1294,7 @@ function loop(now) {
 requestAnimationFrame(loop);
 
 async function getBytes(url) {
-  const res = await fetch(url); const total = +res.headers.get('Content-Length') || 4592264;
+  const res = await fetch(url); const total = +res.headers.get('Content-Length') || meta?.bytes || 4592264;
   const rd = res.body.getReader(); const parts = []; let got = 0;
   for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length;
     $('lb').textContent = (got/1e6).toFixed(1) + ' MB'; $('lbar').style.width = Math.min(100, 100*got/total) + '%'; }
@@ -1292,9 +1309,9 @@ async function getBytes(url) {
   // back to the drawn court and simple player markers
   const kitP = window.PlayerKit ? PlayerKit.load('assets/').catch(e => { console.warn('3D assets unavailable:', e); return null; }) : Promise.resolve(null);
   try {
-    meta = await (await fetch('meta.json')).json();
+    meta = await (await fetch(GAME.dir + 'meta.json')).json();
     roster = meta.roster;
-    const buf = await getBytes('frames.gz.txt');
+    const buf = await getBytes(GAME.dir + 'frames.gz.txt');
     N = 0;
     const n = new DataView(buf).getUint32(0, true);
     let o = 4;
@@ -1315,7 +1332,7 @@ async function getBytes(url) {
       [2,3,4].map(q => `<span class="qmark" style="left:${100*meta.quarterStart[q]/(N-1)}%">Q${q}</span>`).join('');
     t = Math.max(0, (meta.shots[0]?.f ?? 0) - 160);
     $('load').remove();
-    cv.setAttribute('aria-label', `3D court replaying ${meta.visitor.name} at ${meta.home.name}, ${N} tracking frames`);
+    cv.setAttribute('aria-label', `3D court replaying ${meta.visitor.name} at ${meta.home.name} on ${meta.date}, ${N} ${GAME.reconstructed ? 'frames reconstructed from the play-by-play' : 'tracking frames'}`);
     // test hooks: step(dt) advances the game without drawing, for measuring the animation
     window.REPLAY = {kit, R, setCam, renderFrame: present, get post() { return post; }, followPose, broadcastPose, get swishes() { return swishes; }, get t() { return t; }, set t(v) { t = v; }, setPlay, get events() { return events; }, get N() { return N; }, S, C, ctl, ST, pm,
       get ball() { return ballM; }, get ballSrc() { return ballSrc; }, set INERT(v) { INERT = v; }, dataBall: lastDataBall, get data() { return {ball, pxy, pid, gcA, qA}; }, get H() { return H; }, get bw() { return bw; }, roster, meta,

@@ -27,10 +27,14 @@ site/                 everything the page serves (open site/index.html through a
   index.html          the whole app: HTML + CSS + one inline script, no build step
   meta.json           roster, team names, detected shots, quarter start frames
   frames.gz.txt       frame data: base64( gzip( frames.bin ) )
+  games/0022501117/   CLE at GSW, Apr 2 2026, rebuilt from the play-by-play (same two files);
+                      opened with index.html?game=2026-04-02 or the picker under the player
 tools/
   pack.py             raw SportVU JSON -> frames.bin + meta.json (dedupe, quantize, shot detection)
   encode.py           frames.bin -> frames.gz.txt
   test.py             headless Playwright run: loads the page, clicks around, saves 5 screenshots
+  synth_game.py       play-by-play -> meta.json + frames.gz.txt for seasons without public tracking
+  data/<gameId>-roster.json   jersey numbers, positions and first names for synth_game.py
 data/
   12.25.2015.CLE.at.GSW.7z   raw source (113 MB JSON once extracted)
 screenshots/          what the current build looks like (desktop, cameras, follow-player, 390px mobile)
@@ -50,6 +54,32 @@ Other games: every 2015–16 game through Jan 23, 2016 is in
 https://github.com/linouk23/NBA-Player-Movements under `data/2016.NBA.Raw.SportVU.Game.Logs/`
 (~6 MB each, 650 files). Clone with `--filter=blob:none --no-checkout`, then
 `git checkout HEAD -- <one file>` to avoid pulling ~4 GB.
+
+## Reconstructed games (2025-26)
+
+No player tracking is public after 2015-16 (the league's Hawk-Eye data goes only to teams and
+partners). `tools/synth_game.py` rebuilds a game from the play-by-play instead, in the same format:
+
+```bash
+curl -LO https://raw.githubusercontent.com/shufinskiy/nba_data/main/datasets/cdnnba_2025.tar.xz
+tar xf cdnnba_2025.tar.xz            # cdnnba_2025.csv: every 2025-26 regular-season action
+python3 tools/synth_game.py cdnnba_2025.csv 0022501117 tools/data/0022501117-roster.json site/games/0022501117
+```
+
+What is real: the five on the floor for each team at every moment, the time of every action, the
+spot, shooter, result, assister and blocker of every field-goal attempt, rebounders, steals, fouls
+and free throws. What is simulated: everything between those actions. Possessions get a five-man
+half-court set (the shortest player at the top, the tallest on the block, the shooter in the spot
+nearest where he really shot from), passes every 1.4 to 2.8 s ending with the real assist, off-ball
+swaps, man-to-man defence between each man and the rim, transition, box-outs, free-throw line-ups
+and substitutes walking to the scorer's table. Players move toward their targets with speed and
+acceleration limits (sprint 22 ft/s, 17 while dribbling); the ball is placed in the hands,
+dribbled, passed, shot on a ballistic arc to the rim and off it to the rebounder. The script prints
+how far shooters were from their real spots before a final small correction (median 0.5 ft).
+
+The cdn.nba.com coordinates: `x`, `y` are percent of 94 and 50 ft; hoops at x = 5.25 and 88.75 ft.
+cdn.nba.com and stats.nba.com refuse most cloud hosts; the mirror above is the same data. Rosters in
+the play-by-play have no jersey numbers, hence the roster file.
 
 ## Data format
 
@@ -144,3 +174,6 @@ The only expected console error is the aborted Google Fonts request.
 
 ## Data credit
 SportVU tracking logs: STATS LLC / NBA, as mirrored at https://github.com/linouk23/NBA-Player-Movements.
+2025-26 play-by-play: NBA.com (personal, non-commercial use with attribution under its terms), via
+https://github.com/shufinskiy/nba_data. Jersey numbers and positions: the 2025-26 Warriors and
+Cavaliers season articles on Wikipedia.

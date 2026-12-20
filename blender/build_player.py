@@ -2,7 +2,7 @@
 
     blender -b --factory-startup -P blender/build_player.py -- [--stage mesh|rig|all] [--preview DIR]
 
-Inputs: build/body_hi.npz (from make_body_mesh.py).
+Inputs: build/body_tv.npz (from make_body_mesh.py).
 Outputs: blender/player.blend, site/assets/player.glb, site/assets/player.json
 """
 import bpy, bmesh, sys, os, math, json
@@ -18,13 +18,19 @@ import rtools
 argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 STAGE = argv[argv.index('--stage') + 1] if '--stage' in argv else 'all'
 PREVIEW = argv[argv.index('--preview') + 1] if '--preview' in argv else None
-# decimation budget per piece (triangles); about 80k for the whole figure
-TRIS = {'Body': 36000, 'Hands': 8000, 'Hair': 6000, 'Jersey': 8000, 'JerseyTrim': 5000, 'Shorts': 5000,
-        'ShortsTrim': 3000, 'Socks': 1500, 'Shoes': 10000, 'Soles': 10000, 'Laces': 1500}
+# decimation budget per piece (triangles); about 60k drawn per player (one hair style shown)
+TRIS = {'Body': 26000, 'Hands': 6000, 'Eyes': 500, 'Iris': 300, 'Brows': 300, 'Hair': 2500, 'HairTall': 3000,
+        'Beard': 2000, 'Jersey': 6000, 'JerseyTrim': 3000, 'Shorts': 6000, 'ShortsTrim': 3000, 'Socks': 1500,
+        'Shoes': 5000, 'Soles': 3500, 'Laces': 1000}
 
 MATS = {  # name: (base color sRGB hex, roughness). Recolored per team / player in the page.
     'Skin': ('f1c3a2', 0.62),
-    'Hair': ('4a3226', 0.75),
+    'Hair': ('2a1d17', 0.8),
+    'HairTall': ('2a1d17', 0.85),
+    'Beard': ('2a1d17', 0.85),
+    'Brows': ('1e1611', 0.85),
+    'Eye': ('cdc3b8', 0.25),
+    'Iris': ('2a1a12', 0.12),
     'Jersey': ('ffffff', 0.68),     # color comes from the jersey texture
     'Trim': ('3d8fe6', 0.6),
     'Shorts': ('ff7f32', 0.68),
@@ -107,12 +113,17 @@ def decimate(ob, tris):
         activate(ob)
         m = ob.modifiers.new('dec', 'DECIMATE'); m.ratio = tris / n
         bpy.ops.object.modifier_apply(modifier='dec')
+    # collapsing edges can push a vertex past the surface; nothing may poke through the floor
+    for v in ob.data.vertices:
+        if v.co.z < 0.0:
+            v.co.z = 0.0
     for p in ob.data.polygons:
         p.use_smooth = True
 
 
-FACE_X, FACE_Z0, FACE_Z1 = 0.70, 4.50, 6.60
-JERSEY_W, JERSEY_Z0, JERSEY_Z1 = 0.66, 2.50, 4.40
+# planar UV projections: the face (front of the head) and the jersey (front / back halves)
+FACE_X, FACE_Z0, FACE_Z1 = 0.32, 5.66, 6.62
+JERSEY_W, JERSEY_Z0, JERSEY_Z1 = 0.72, 3.55, 5.75
 
 
 def uv_pieces(ob, kind):
@@ -120,7 +131,7 @@ def uv_pieces(ob, kind):
     uv = me.uv_layers.new(name='UVMap')
     for p in me.polygons:
         front = p.normal.y < 0
-        face = kind == 'Body' and p.center.z > 4.62 and p.normal.y < -0.3
+        face = kind == 'Body' and p.center.z > FACE_Z0 + 0.02 and p.normal.y < -0.3 and abs(p.center.x) < FACE_X
         for li in p.loop_indices:
             x, y, z = me.vertices[me.loops[li].vertex_index].co
             if kind == 'Jersey':
@@ -135,7 +146,7 @@ def uv_pieces(ob, kind):
 
 
 def build_body():
-    data = np.load(os.path.join(ROOT, 'build', 'body_hi.npz'))
+    data = np.load(os.path.join(ROOT, 'build', 'body_tv.npz'))
     imgs = {'Jersey': texture_image('jersey', 'jersey'), 'Skin': texture_image('skin', 'skin')}
     mats = {n: make_material(n, *MATS[n], image=imgs.get(n)) for n in MATS}
     obs = {}
@@ -229,7 +240,7 @@ def trunk_weights(body, rig):  # body: any mesh with the rig's vertex groups
     grp = {i: body.vertex_groups[i] for i in gi.values()}
     for v in body.data.vertices:
         x, z = v.co.x, v.co.z
-        if abs(x) > 0.80 or z < 2.30 or z > 4.70:
+        if abs(x) > 0.95 or z < 3.30 or z > 5.95:
             continue
         S = sum(g.weight for g in v.groups if g.group in grp)
         if S < 1e-4:
@@ -245,7 +256,7 @@ def trunk_weights(body, rig):  # body: any mesh with the rig's vertex groups
                     t = smoothstep(ctr[k], ctr[k + 1], z)
                     w[k], w[k + 1] = 1 - t, t
         # the neck only owns the centre; at the sides the shoulders (clavicles) take over
-        c = smoothstep(0.28, 0.55, abs(x)) * smoothstep(3.65, 4.05, z)
+        c = smoothstep(0.30, 0.66, abs(x)) * smoothstep(4.85, 5.30, z)
         side = 'clavicle_L' if x > 0 else 'clavicle_R'
         new = {n: S * wi * (1 - c) for n, wi in zip(chain, w)}
         new[side] = S * c
@@ -270,7 +281,7 @@ def trunk_only(ob, to, bones):
             dst.add([v.index], w, 'ADD')
 
 
-def waist_to_hips(ob, lo=2.0, hi=2.6):
+def waist_to_hips(ob, lo=2.85, hi=3.55):
     """Shorts: legs follow the thighs, the waist and crotch follow the pelvis. Blending by
     height stops the front from folding over itself when a knee comes up (sprint, layup)."""
     hips = ob.vertex_groups['hips']
@@ -278,7 +289,7 @@ def waist_to_hips(ob, lo=2.0, hi=2.6):
     ids = {g.index: g for g in th}
     for v in ob.data.vertices:
         f = smoothstep(lo, hi, v.co.z)
-        f = max(f, smoothstep(0.22, 0.0, abs(v.co.x)) * smoothstep(1.85, 2.30, v.co.z))  # crotch
+        f = max(f, smoothstep(0.24, 0.0, abs(v.co.x)) * smoothstep(2.55, 3.05, v.co.z))  # crotch
         if f <= 0:
             continue
         moved = 0.0
@@ -359,8 +370,20 @@ def bind(obs, rig):
             continue
         for bn in deform:
             ob.vertex_groups.new(name=bn)
-        if name == 'Hair':
+        if name in B.HEAD_PIECES:
             ob.vertex_groups['head'].add(range(len(ob.data.vertices)), 1.0, 'REPLACE')
+        elif name in ('Shoes', 'Soles', 'Laces'):
+            # the shoe is rigid on the foot: toe box on the toe bone, the rest on the foot,
+            # the collar a little on the shin (nothing of the body is inside it to copy from)
+            by = B.J['ball_L'][1]
+            for v in ob.data.vertices:
+                sd = 'L' if v.co.x > 0 else 'R'
+                wt = smoothstep(by + 0.10, by - 0.12, v.co.y)
+                ws = 0.5 * smoothstep(0.45, 0.66, v.co.z)
+                wf = max(0.0, 1.0 - wt - ws)
+                for bn, w in (('toe_' + sd, wt), ('shin_' + sd, ws), ('foot_' + sd, wf)):
+                    if w > 1e-4:
+                        ob.vertex_groups[bn].add([v.index], w, 'REPLACE')
         else:
             activate(ob)
             dt = ob.modifiers.new('dt', 'DATA_TRANSFER'); dt.object = body
@@ -401,17 +424,17 @@ def bind(obs, rig):
 def preview_mesh(body, d):
     os.makedirs(d, exist_ok=True)
     rtools.studio()
-    for name, loc in (('front', (2.5, -13, 4.0)), ('back', (-3, 12, 4.3)), ('side', (13, -1.5, 3.8))):
-        rtools.camera(loc, (0, 0, 3.3), lens=45)
+    for name, loc in (('front', (3.0, -15, 4.2)), ('back', (-3.5, 14, 4.4)), ('side', (15, -1.5, 4.0))):
+        rtools.camera(loc, (0, 0, 3.4), lens=45)
         rtools.render(os.path.join(d, f'mesh_{name}.png'), 600, 800)
-    rtools.camera((1.5, -5.0, 5.6), (0, 0, 5.3), lens=50)
+    rtools.camera((1.2, -3.2, 6.25), (0, 0, 6.12), lens=60)
     rtools.render(os.path.join(d, 'mesh_head.png'), 500, 500)
-    rtools.camera((2.2, -1.6, 2.9), (1.75, 0, 2.75), lens=50)
+    rtools.camera((3.2, -0.2, 6.2), (0, 0, 6.12), lens=60)
+    rtools.render(os.path.join(d, 'mesh_head_side.png'), 500, 500)
+    rtools.camera((2.9, -1.8, 3.8), (2.35, 0, 3.55), lens=50)
     rtools.render(os.path.join(d, 'mesh_hand.png'), 500, 500)
-    rtools.camera((1.4, -3.2, 1.6), (0.15, -0.2, 0.4), lens=45)
+    rtools.camera((1.6, -3.6, 1.6), (0.15, -0.2, 0.4), lens=45)
     rtools.render(os.path.join(d, 'mesh_feet.png'), 500, 500)
-    rtools.camera((1.0, -4.2, 2.6), (0, 0, 2.3), lens=50)
-    rtools.render(os.path.join(d, 'mesh_shorts.png'), 500, 500)
     return
     rtools.render(os.path.join(d, 'mesh_feet.png'), 500, 500)
 

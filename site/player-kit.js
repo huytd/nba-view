@@ -21,7 +21,7 @@
     CLE: {jersey: '#860038', text: '#FDBB30', outline: '#041E42', trim: '#FDBB30', shorts: '#860038', socks: '#ffffff', shoes: '#111111', word: 'CAVALIERS'},
     TOY: {jersey: '#FF7F32', text: '#3D8FE6', outline: '#ffffff', trim: '#3D8FE6', shorts: '#FF7F32', socks: '#FF7F32', shoes: '#49A8F2', word: ''}
   };
-  const SKINS = ['#f1c3a2', '#e0a982', '#c68863', '#9a6446', '#70452e', '#55331f'];
+  const SKINS = ['#e3b08c', '#c98f68', '#a8714c', '#87563a', '#6a3f29', '#4e2d1c'];
   const HAIRS = ['#2a1d17', '#4a3226', '#151515', '#6b4a2b', '#1c1410'];
 
   function loadGLB(url) {
@@ -48,23 +48,32 @@
     return kit;
   }
 
-  // Jersey texture: left half front, right half back; top = shoulders, bottom = hem.
+  // Jersey texture: left half front, right half back; v = 0 is the tucked hem (3.55 ft on the
+  // model), v = 1 is above the shoulders (5.75 ft). Matches the UVs from blender/build_player.py.
   function jerseyTexture(team, number, name) {
     const S = 1024, c = document.createElement('canvas');
     c.width = c.height = S;
     const g = c.getContext('2d');
     g.fillStyle = team.jersey; g.fillRect(0, 0, S, S);
-    const row = z => (1 - (z - 2.50) / 1.90) * S;      // body height (ft) -> canvas row
+    // mesh fabric: a faint diagonal knit so the shirt does not read as plastic up close
+    g.globalAlpha = 0.05; g.fillStyle = '#000';
+    for (let y = 0; y < S; y += 4) for (let x = (y >> 2) % 2 * 2; x < S; x += 4) g.fillRect(x, y, 2, 2);
+    g.globalAlpha = 1;
+    const row = z => (1 - (z - 3.55) / 2.20) * S;      // body height (ft) -> canvas row
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-    const txt = (s, x, y, px, lw) => {
+    const txt = (s, x, y, px, lw, sx = 1) => {
+      g.save(); g.translate(x, y); g.scale(sx, 1);
       g.font = `900 ${px}px "Arial Black", "Arial", sans-serif`;
-      g.lineWidth = lw; g.strokeStyle = team.outline; g.strokeText(s, x, y);
-      g.fillStyle = team.text; g.fillText(s, x, y);
+      g.lineWidth = lw; g.strokeStyle = team.outline; g.strokeText(s, 0, 0);
+      g.fillStyle = team.text; g.fillText(s, 0, 0);
+      g.restore();
     };
-    if (team.word) txt(team.word, S * 0.25, row(3.98), S * 0.055, 10);
-    txt(number, S * 0.25, row(3.52), S * 0.20, 18);
-    txt((name || '').toUpperCase(), S * 0.75, row(4.04), S * 0.055, 8);
-    txt(number, S * 0.75, row(3.42), S * 0.27, 20);
+    const fit = (s, px, w) => { g.font = `900 ${px}px "Arial Black", "Arial", sans-serif`; return Math.min(1, w / g.measureText(s).width); };
+    if (team.word) txt(team.word, S * 0.25, row(5.02), S * 0.05, 8, fit(team.word, S * 0.05, S * 0.36));
+    txt(number, S * 0.25, row(4.62), S * 0.15, 14);
+    const nm = (name || '').toUpperCase();
+    txt(nm, S * 0.75, row(5.12), S * 0.045, 6, fit(nm, S * 0.045, S * 0.34));
+    txt(number, S * 0.75, row(4.58), S * 0.20, 16);
     const t = new T.CanvasTexture(c);
     t.flipY = false; t.encoding = T.sRGBEncoding; t.anisotropy = 4;
     return t;
@@ -79,7 +88,11 @@
       this.root = T.SkeletonUtils.clone(kit.template);
       const team = opts.team || TEAMS.TOY;
       const skin = opts.skin || SKINS[(opts.seed || 0) % SKINS.length];
-      const hair = opts.hair || HAIRS[(opts.seed || 0) % HAIRS.length];
+      const seed = opts.seed || 0;
+      const hair = opts.hair || HAIRS[seed % HAIRS.length];
+      // hair: close crop, high-top or shaved; about half the players wear a beard
+      const style = opts.hairStyle ?? ['crop', 'tall', 'crop', 'shaved', 'crop'][(seed >> 1) % 5];
+      const beard = opts.beard ?? ((seed * 5 + 3) % 7 < 3);
       const cache = {};
       this.root.traverse(o => {
         if (!o.isMesh) return;
@@ -96,7 +109,10 @@
             case 'Socks': set(team.socks); break;
             case 'Shoes': set(team.shoes); break;
             case 'Skin': set(skin); break;
-            case 'Hair': set(hair); break;
+            case 'Hair': set(hair); n.visible = style === 'crop'; break;
+            case 'HairTall': set(hair); n.visible = style === 'tall'; break;
+            case 'Beard': set(hair); n.visible = beard; break;
+            case 'Brows': set(hair); n.color.multiplyScalar(0.7); break;
           }
           return (cache[m.name] = n);
         });

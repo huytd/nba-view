@@ -889,13 +889,13 @@ function drive(r, i, x, y, bx, by, dtp, snap) {
   pl.root.rotation.y = st.yaw;
 }
 
-// Shots. The toy rig's arms are short: its jump shot lets go of the ball at 6.5 ft, while the
-// tracking has real releases near 9 ft. So the shooter jumps a little higher than the clip (up to
+// Shots. The rig's jump shot lets go of the ball at 8.4 ft (a 6.6 ft player), while the tracking
+// has releases anywhere from 8 to 10 ft. So the shooter jumps a little higher than the clip (up to
 // `lift` ft, peaking at the release) and, over the last 0.4 s before it, both arms reach (two-bone
 // IK) to carry the ball toward where the data has it at the release frame, keeping the clip's grip.
 // Past the arms' reach the ball stays in the hands and joins its tracked flight after the release.
 // t0/t1: clip times of take-off and landing; ball: clip ball height at release (model feet).
-const SHOT = {jumpshot: {t0: 0.5, t1: 0.98, ball: 6.55, lift: 1.3}, layup: {t0: 0.5, t1: 1.3, ball: 6.37, lift: 1.6}, freethrow: {t0: 0, t1: 0, ball: 5.6, lift: 0}};
+const SHOT = {jumpshot: {t0: 0.53, t1: 0.9, ball: 8.37, lift: 1.0}, layup: {t0: 0.73, t1: 1.07, ball: 8.1, lift: 1.3}, freethrow: {t0: 0, t1: 0, ball: 7.4, lift: 0}};
 const smooth = (a, b, x) => { const u = Math.max(0, Math.min(1, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
 const ikV = [0, 1, 2, 3, 4, 5, 6].map(() => new THREE.Vector3()), ikQ = [0, 1, 2].map(() => new THREE.Quaternion());
 function rotateBone(bone, from, to) {
@@ -957,7 +957,7 @@ function shotPose(r, dataBall) {
 // Foot locking. A toe the clip puts on the floor is pinned where it landed until the clip lifts it,
 // and the leg (two-bone IK, thigh-shin-ankle) bends to keep it there, so feet do not slide when
 // the clip's stride and the tracked speed or turn disagree. The foot keeps its animated
-// orientation and height. Past 0.55 ft from the animated foot the pinned toe is dragged along,
+// orientation and height. Past 0.75 ft from the animated foot the pinned toe is dragged along,
 // and it lets go smoothly (0.12 s) when the clip lifts the foot.
 const footQ = new THREE.Quaternion(), footP = new THREE.Quaternion(), ankT = new THREE.Vector3(), toeA = new THREE.Vector3(), ankA = new THREE.Vector3();
 function footLock(r, dtp, snap) {
@@ -975,7 +975,7 @@ function footLock(r, dtp, snap) {
       if (!L.lock) L.lock = toeA.clone();
       L.off.set(L.lock.x - toeA.x, 0, L.lock.z - toeA.z);
       // past what the leg can absorb, the pinned toe is dragged along rather than let go
-      const m = L.off.length(), MAX = 0.55 * pl.scale;
+      const m = L.off.length(), MAX = 0.75 * pl.scale;
       if (m > MAX) { L.off.multiplyScalar(MAX / m); L.lock.set(toeA.x + L.off.x, L.lock.y, toeA.z + L.off.z); }
       L.w = 1;
     } else {

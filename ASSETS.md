@@ -1,7 +1,7 @@
 # 3D court and player assets
 
-Stylized ("toy") arena and basketball player for the replay, built in Blender 4.5 from Python
-scripts. The scripts are the source; the `.blend` and `.glb` files are their output and can be
+Arena and basketball player for the replay, aimed at the look of a TV broadcast, built in
+Blender 4.5 from Python scripts. The scripts are the source; the `.blend` and `.glb` files are their output and can be
 rebuilt at any time. The replay page (`site/index.html`) uses them; see "In the replay" below.
 
 ## Files
@@ -9,7 +9,7 @@ rebuilt at any time. The replay page (`site/index.html`) uses them; see "In the 
 ```
 site/assets/court.glb      arena: floor with NBA markings, hoops + nets, benches, courtside fans,
                            scorer's table, LED ribbon, two-tier stands, jumbotron  (212k tris, 9.7 MB)
-site/assets/player.glb     one rigged player, 30 bones, 17 baked clips          (91k tris, 4.0 MB)
+site/assets/player.glb     one rigged player, 30 bones, 17 baked clips          (67k tris, 3.1 MB)
 site/assets/player.json    clip metadata: duration, loop, native speed, direction, release/catch time
 site/player-kit.js         loader + Player class (team colours, numbers, clip blending, locomotion)
 site/preview.html          asset check page: every clip, moving players, single clip
@@ -85,19 +85,22 @@ if (p.ballInHand(v)) kit.ball.position.copy(v);
 </script>
 ```
 
-Materials in the player GLB are named `Skin, Hair, Jersey, Trim, Shorts, Socks, Shoes, Sole,
-Laces`; `Player` clones and recolours them per team and per player (skin and hair tones vary
-with `seed`). The jersey front/back is a canvas texture drawn at runtime (team word, number, name).
+Materials in the player GLB are named `Skin, Eye, Iris, Brows, Hair, HairTall, Beard, Jersey,
+Trim, Shorts, Socks, Shoes, Sole, Laces`; `Player` clones and recolours them per team and per
+player. With `seed`, skin and hair tones vary, the hair is a close crop, a fuller cut or shaved
+(`Hair` / `HairTall` hidden), and about half the players wear a beard; `hairStyle` and `beard`
+options override that. The jersey front/back is a canvas texture drawn at runtime (team word,
+number, name, a faint knit).
 
 ## Quality checks
 
 `blender/anim_preview.py` measures every clip in Blender on the deformed mesh:
 
-- lowest point of the mesh above the floor: ≥ −0.001 ft in every clip (no sinking into the floor)
+- lowest point of the mesh above the floor: ≥ 0.000 ft in every clip (no sinking into the floor)
 - distance between hands and ball while held: 0.000 ft in every clip
-- foot slide while planted, at native speed: walk 0.20, jog 0.58, sprint 0.96 (about 7% of
-  ground speed), backpedal 0.38, slides 0.26 ft/s
-- minimum gap between the feet: ≥ 0.54 ft (feet never cross through each other)
+- foot slide while planted, at native speed (worst frame): walk 0.82, jog 0.58, sprint 0.93,
+  backpedal 0.35, slides 0.25 / 0.43 ft/s
+- minimum gap between the feet: ≥ 0.60 ft (feet never cross through each other)
 
 `tools/test_assets.py` loads both GLBs in three.js r128 (the replay's version) and checks that all
 17 clips load with the durations in player.json and that the console has no errors. It writes
@@ -108,7 +111,7 @@ screenshots to `screenshots/assets-*.png`.
 Needs Blender 4.5 (`blender` on PATH) and Python 3 with numpy, scikit-image and Pillow.
 
 ```bash
-python3 blender/make_body_mesh.py build/body_hi.npz        # SDF sculpt -> high-res meshes (~3 min)
+python3 blender/make_body_mesh.py build/body_tv.npz        # SDF sculpt -> high-res meshes (~2 min)
 blender -b --factory-startup -P blender/build_player.py   # rig, skin, animate, export player
 python3 blender/make_textures.py court build/court_tex     # court floor + arena textures
 blender -b --factory-startup -P blender/build_court.py    # build + export the arena
@@ -125,8 +128,9 @@ Useful options: `build_player.py -- --preview DIR` renders contact sheets of eve
 `build_court.py -- --preview DIR` renders broadcast, baseline, hoop and wide views.
 
 How the player is made: the body and each garment are signed distance fields
-(`sdf_body.py`) meshed with marching cubes and decimated, so clothing is separate geometry like
-the reference style. Skin under the jersey and shorts is removed (it can never be seen and would
+(`sdf_body.py`: an athlete of 6.6 ft with real proportions, muscles, a face with eyes, brows and
+lips, a tank jersey, baggy shorts, socks and high-top shoes) meshed with marching cubes
+(sampled coarse to fine, in parallel) and decimated, so clothing is separate geometry. Skin under the jersey and shorts is removed (it can never be seen and would
 poke through). Weights come from Blender's automatic weights, with the trunk replaced by a smooth
 spine profile and the shorts' waist tied to the pelvis so crouches and knee lifts do not fold
 the cloth. Animation is generated in `anim_clips.py`: two-bone IK for arms and legs, a gait
@@ -147,16 +151,16 @@ load, it keeps the drawn court and cylinder markers. What each player does comes
   everyone else at the ball; defenders slide and backpedal up to 8 ft/s, others run.
 - **Feet.** Standing players stay put until the tracked position drifts 0.5 ft, then take a
   shuffle step. A toe the clip plants is pinned where it landed and the leg bends (two-bone IK)
-  to keep it there; past 0.55 ft it is dragged rather than snapped free.
+  to keep it there; past 0.75 ft it is dragged rather than snapped free.
 - **Standing.** The ball handler dribbles, in phase with the bounces in the data, or holds;
   defenders within 30 ft of the basket they defend take the defensive stance; others idle.
 - **Events**, found once when the game loads:
   - shots from `meta.json` play jumpshot, layup (under 5 ft) or freethrow (clock stopped,
     12–17 ft). `meta.json`'s frame is where the ball first rises past 6.5 ft, still in the hands;
     the clip is timed to the real release, a few frames later, where the ball starts pulling
-    away from the shooter. The toy rig lets go at 6.5 ft and real releases are near 9 ft, so the
-    shooter jumps up to 1.3 ft higher than the clip (layups 1.6) and both arms reach (IK) to carry
-    the ball toward the tracked release point, as far as they can while keeping their grip;
+    away from the shooter. The rig lets go at 8.4 ft and real releases run from 8 to 10 ft, so
+    the shooter jumps up to 1.0 ft higher than the clip (layups 1.3) and both arms reach (IK) to
+    carry the ball toward the tracked release point, as far as they can while keeping their grip;
   - the nearest opponent within 7 ft of a shooter, if not running, contests: the rebound clip's
     jump peaks just after the release, facing the shooter;
   - a rebound is the first player to reach the ball after a shot, taking it above 6 ft;

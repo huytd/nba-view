@@ -7,7 +7,8 @@ checks(): numeric checks per clip, written to DIR/anim_checks.json
   - hand_ball: distance from the ball center to the nearest palm while the ball is held
   - feet_gap: closest distance between the two ankles (feet must not cross)
 """
-import bpy, os, json, math
+import bpy
+import sdf_body as B, os, json, math
 import numpy as np
 from mathutils import Vector
 import rtools
@@ -48,9 +49,9 @@ def checks(rig, meta, d):
                 best = 9
                 for s in 'LR':
                     h = pb['hand_' + s]
-                    palm = rig.matrix_world @ (h.head + (h.tail - h.head) * 0.52)
+                    palm = rig.matrix_world @ (h.head + (h.tail - h.head) * (B.PALM_OFF / B.L_PALM))
                     best = min(best, (palm - bc).length)
-                r['hand_ball_err_max'] = max(r['hand_ball_err_max'], abs(best - (meta['ballRadius'] + 0.046)))
+                r['hand_ball_err_max'] = max(r['hand_ball_err_max'], abs(best - (meta['ballRadius'] + B.PALM_HALF)))
         g = np.array(r['ground_min'])
         r['ground_min_lowest'] = float(g.min())
         r['ground_frames_touching'] = int((g < 0.03).sum())

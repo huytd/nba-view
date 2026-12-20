@@ -20,46 +20,54 @@ def font(sz):
 # ---------------------------------------------------------------------------
 def jersey(out, base='#ff7f32', text='#3d8fe6', outline='#ffffff', word='', name='PLAYER', num='00', S=1024):
     """Layout (matches the UVs in build_player.py):
-    u 0-0.5 is the front, u 0.5-1 is the back; v=0 (image bottom) is the hem at z 2.50 ft,
-    v=1 (image top) is z 4.40 ft (shoulders). Trim/piping is separate geometry.
-    The page can redraw this on a canvas per player (texture.flipY = false, as glTF)."""
+    u 0-0.5 is the front, u 0.5-1 is the back; v=0 (image bottom) is z 3.55 ft (tucked hem),
+    v=1 (image top) is z 5.75 ft (above the shoulders). Piping is separate geometry.
+    The page redraws this on a canvas per player (texture.flipY = false, as glTF)."""
     im = Image.new('RGB', (S, S), base)
     g = ImageDraw.Draw(im)
     def row(z):   # height in ft -> pixel row
-        return (1 - (z - 2.50) / 1.90) * S
+        return (1 - (z - 3.55) / 2.20) * S
     cx = S * 0.25
     if word:
-        g.text((cx, row(3.95)), word, font=font(int(S * 0.07)), fill=text, anchor='mm',
-               stroke_width=5, stroke_fill=outline)
-    g.text((cx, row(3.55)), num, font=font(int(S * 0.20)), fill=text, anchor='mm',
-           stroke_width=9, stroke_fill=outline)
+        g.text((cx, row(5.02)), word, font=font(int(S * 0.05)), fill=text, anchor='mm',
+               stroke_width=4, stroke_fill=outline)
+    g.text((cx, row(4.62)), num, font=font(int(S * 0.15)), fill=text, anchor='mm',
+           stroke_width=7, stroke_fill=outline)
     cx = S * 0.75
-    g.text((cx, row(4.02)), name, font=font(int(S * 0.06)), fill=text, anchor='mm',
-           stroke_width=4, stroke_fill=outline)
-    g.text((cx, row(3.45)), num, font=font(int(S * 0.27)), fill=text, anchor='mm',
-           stroke_width=10, stroke_fill=outline)
+    g.text((cx, row(5.12)), name, font=font(int(S * 0.045)), fill=text, anchor='mm',
+           stroke_width=3, stroke_fill=outline)
+    g.text((cx, row(4.58)), num, font=font(int(S * 0.20)), fill=text, anchor='mm',
+           stroke_width=8, stroke_fill=outline)
     im.save(out)
 
 
 def skin(out, S=1024):
-    """Skin detail map, multiplied by the skin color. White except the face features,
-    which live in the top-right quadrant (front planar projection, see build_player.py):
-    u = 0.75 + 0.25 * x / 0.70, v = 0.5 + 0.5 * (z - 4.5) / 2.1."""
-    im = Image.new('L', (S, S), 255)
+    """Skin detail map, multiplied by the skin colour. White except the face, which lives in
+    the top-right quadrant (front planar projection, see build_player.py):
+    u = 0.75 + 0.25 * x / 0.32, v = 0.5 + 0.5 * (z - 5.66) / 0.96.
+    Lips a little darker and redder, nostrils and the mouth corners in shadow, a soft line at
+    the upper eyelids. Eyes, brows and hair are geometry."""
+    im = Image.new('RGB', (S, S), (255, 255, 255))
     g = ImageDraw.Draw(im)
     def px(x, z):
-        return (0.75 + 0.25 * x / 0.70) * S, (1 - (0.5 + 0.5 * (z - 4.5) / 2.1)) * S
+        return (0.75 + 0.25 * x / 0.32) * S, (1 - (0.5 + 0.5 * (z - 5.66) / 0.96)) * S
+    sx = 0.25 / 0.32 * S       # pixels per ft across
+    sz = 0.5 / 0.96 * S        # pixels per ft up
+    # lips
+    for zc, hw, hh in ((5.886, 0.080, 0.022), (5.838, 0.072, 0.026)):
+        cx, cy = px(0, zc)
+        g.ellipse([cx - hw * sx, cy - hh * sz, cx + hw * sx, cy + hh * sz], fill=(196, 150, 140))
+    cx, cy = px(0, 5.861)
+    g.line([cx - 0.068 * sx, cy, cx + 0.068 * sx, cy], fill=(120, 85, 75), width=4)
     for s in (-1, 1):
-        cx, cy = px(s * 0.27, 5.80)
-        w, h = 0.27 * 0.25 / 0.70 * S / 2, 22
-        g.arc([cx - w, cy - h, cx + w, cy + h * 1.6], 200, 340, fill=60, width=9)    # closed eye
-    mx, my = px(0, 4.84)
-    g.arc([mx - 22, my - 10, mx + 22, my + 6], 20, 160, fill=185, width=5)          # faint mouth
-    im = im.filter(ImageFilter.GaussianBlur(1.0))
-    im.convert('RGB').save(out)
+        nx, ny = px(s * 0.035, 5.975)
+        g.ellipse([nx - 9, ny - 6, nx + 9, ny + 6], fill=(110, 80, 70))           # nostril
+        ex, ey = px(s * 0.088, 6.155)
+        g.arc([ex - 0.05 * sx, ey - 10, ex + 0.05 * sx, ey + 22], 200, 340, fill=(150, 120, 110), width=5)   # lid crease
+    im = im.filter(ImageFilter.GaussianBlur(2.0))
+    im.save(out)
 
 
-# ---------------------------------------------------------------------------
 def wood(out, W=4096, Hh=2048):
     """Maple floor for the 94 x 50 ft playing surface. Boards run along the length (u)."""
     board = 2.25 / 12 / 50 * Hh                 # board width in px (2.25 in)

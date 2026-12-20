@@ -49,11 +49,42 @@ def rot_toward(v, toward, ang):
 J = {k: Vector(v) for k, v in B.J.items()}
 SIDES = (('L', 1), ('R', -1))
 L_UA, L_FA = B.L_UA, B.L_FA
-PALM_OFF, PALM_HALF = 0.115, 0.046
+PALM_OFF, PALM_HALF = B.PALM_OFF, B.PALM_HALF
 ANKLE_Z = J['ankle_L'].z
+HIP_X = B.HIP_X
+
+# Many targets below were first written for the earlier toy figure (big head, short legs). These
+# map them onto this body: heights by body landmark (ankle, knee, hip, waist, chest, chin), across
+# and forward a little wider; a crouch scales with leg length, a jump stays a jump.
+_TOY_Z = [0.0, 0.42, 1.45, 2.45, 2.55, 3.30, 3.75, 4.15, 4.50, 6.60]
+_NEW_Z = [0.0, B.Z_ANKLE, B.Z_KNEE, B.Z_HIPJ, 3.52, 4.30, 4.80, B.Z_CHEST_TOP, 5.75, 6.60]
+SXY, SFOOT, LEG = 1.17, 1.12, B.Z_HIPJ / 2.45
 
 
-def stand_ankle(s, x=0.27, y=0.05):
+def zmap(z):
+    for i in range(len(_TOY_Z) - 1):
+        if z <= _TOY_Z[i + 1] or i == len(_TOY_Z) - 2:
+            a, b, c, d = _TOY_Z[i], _TOY_Z[i + 1], _NEW_Z[i], _NEW_Z[i + 1]
+            return c + (z - a) * (d - c) / (b - a)
+
+
+def T(x, y, z):
+    """A point given in toy-figure terms (ball, hands), on this body."""
+    return V(x * SXY, y * SXY, zmap(z))
+
+
+def HO(x, y, z):
+    """Hip offset given in toy terms: crouches scale with leg length, jumps do not."""
+    return V(x * SXY, y * SXY, z * LEG if z < 0 else z)
+
+
+def LV(x, y, z):
+    """Ankle target given in toy terms: feet spread a little wider; heights are physical
+    (ANKLE_Z plus a lift), so they stay."""
+    return V(x * SFOOT, y * SFOOT, z)
+
+
+def stand_ankle(s, x=HIP_X, y=0.05):
     return V(s * x, y, ANKLE_Z)
 
 
@@ -93,7 +124,7 @@ def leg_g(side, x, y, pitch=0.0, yaw=None, kout=0.15):
     """Foot on the ground at (x, y) (flat-foot ankle position); pitch > 0 raises the heel
     on the ball of the foot, pitch < 0 raises the toes on the heel."""
     s = 1 if side == 'L' else -1
-    flat = V(x, y, ANKLE_Z)
+    flat = V(x * SFOOT, y * SFOOT, ANKLE_Z)
     if pitch >= 0:
         a = flat + BALL_FROM_ANKLE + Rx(pitch) @ (-BALL_FROM_ANKLE)
     else:
@@ -109,10 +140,10 @@ def leg(side, a=None, pitch=0.0, yaw=None, toe=0.0, pole=None, kout=0.15):
 
 
 def base_pose():
-    return dict(hip=V(0, 0, -0.04), hip_r=V(0, 0, 0), sp=V(0, 0, 0), sp1=V(0, 0, 0), sp2=V(0, 0, 0),
+    return dict(hip=HO(0, 0, -0.04), hip_r=V(0, 0, 0), sp=V(0, 0, 0), sp1=V(0, 0, 0), sp2=V(0, 0, 0),
                 neck=V(0, 0, 0), head=V(0, 0, 0), clav_L=V(0, 0, 0), clav_R=V(0, 0, 0),
                 arm_L=arm_fk('L'), arm_R=arm_fk('R'), leg_L=leg('L'), leg_R=leg('R'),
-                ball=dict(p=V(0.6, -0.9, 2.6), s=0.0, space='root'))
+                ball=dict(p=T(0.6, -0.9, 2.6), s=0.0, space='root'))
 
 
 def copy_pose(p):
@@ -203,6 +234,11 @@ class Poser:
             tip = ballp + Rz(L['yaw']) @ Rx(L['pitch'] + toe) @ TOE_FROM_BALL
             if tip.z < ballp.z - 1e-4 and ballp.z < BALL_Z + 0.05:
                 toe = -L['pitch']           # toes flat on the floor
+            # the front of the sole never digs into the floor (heel-up take-offs)
+            th = L['pitch'] + toe
+            while th > -45 and min(ballp.z + (Rx(th) @ q).z for q in SOLE_TIP) < 0.0:
+                th -= 0.5
+            toe = th - L['pitch']
             self.ik2('thigh_' + side, ['shin_' + side], a, L['pole'])
             self.set_world('foot_' + side, Rf @ self.r3['foot_' + side])
             self.set_world('toe_' + side, Rz(L['yaw']) @ Rx(L['pitch'] + toe) @ self.r3['toe_' + side])
@@ -326,9 +362,11 @@ def smootherstep(u):
 
 
 BALL_FROM_ANKLE = J['ball_L'] - J['ankle_L']      # ankle -> ball of foot (rest)
-HEEL_FROM_ANKLE = V(0, 0.34, -ANKLE_Z)             # ankle -> heel contact (rest)
+HEEL_FROM_ANKLE = V(0, 0.24, -ANKLE_Z)             # ankle -> heel contact (rest)
 TOE_FROM_BALL = J['toe_L'] - J['ball_L']
 BALL_Z = J['ball_L'].z
+# bottom-front of the sole relative to the ball of the foot (rest), for the floor clamp
+SOLE_TIP = [V(0, -0.40, -BALL_Z), V(0, -0.45, -BALL_Z + 0.07)]
 
 
 def foot_pose(side, along, lateral, lift, pitch, m, toe_follow=True):
@@ -337,7 +375,7 @@ def foot_pose(side, along, lateral, lift, pitch, m, toe_follow=True):
     (pivot on the heel). Forward-moving feet only use the sagittal axis."""
     s = 1 if side == 'L' else -1
     lat = V(-m.y, m.x, 0) if abs(m.y) > 0.5 else V(0, -1, 0)
-    flat = V(s * 0.27, 0.05, ANKLE_Z) + m * along + lat * lateral
+    flat = V(s * HIP_X, 0.05, ANKLE_Z) + m * along + lat * lateral
     if abs(m.y) > 0.5:      # forward / backward: pitch about the foot's X axis
         if pitch >= 0:
             ballp = flat + BALL_FROM_ANKLE
@@ -360,6 +398,7 @@ def gait(name, T, v, duty, m=(0, -1, 0), lift=0.3, kick=0.0, bob=0.05, bob_run=F
          kout=0.15, foot_yaw=6.0, lead=0.5, roll=0.0, head_p=None):
     """Cyclic in-place locomotion. v: speed in ft/s along m. lead: phase of the right foot."""
     m = V(m).normalized()
+    width, crouch, lift, kick = width * HIP_X / 0.27, crouch * LEG, lift * 1.15, kick * 1.3
     D = v * T * duty                    # ground covered during one stance
     frames = int(round(T * FPS))
     poses = []
@@ -391,14 +430,14 @@ def gait(name, T, v, duty, m=(0, -1, 0), lift=0.3, kick=0.0, bob=0.05, bob_run=F
                     pitch = off_pitch + (swing_pitch - off_pitch) * smootherstep(u / 0.5)
                 else:
                     pitch = swing_pitch + (contact_pitch - swing_pitch) * smootherstep((u - 0.5) / 0.5)
-            a, toe = foot_pose(side, along, s * (width - 0.27) if abs(m.y) > 0.5 else 0.0, z, pitch, m)
+            a, toe = foot_pose(side, along, s * (width - HIP_X) if abs(m.y) > 0.5 else 0.0, z, pitch, m)
             if abs(m.y) <= 0.5:     # sideways: spread the feet apart across the move axis
                 a.x = s * width + m.x * along
             P['leg_' + side] = leg(side, a, pitch, s * foot_yaw, toe, kout=kout)
         # hips: bob, sway, yaw
         c = math.cos(4 * math.pi * (ph - duty / 2))
         bz = (-bob * c) if bob_run else (bob * c)
-        P['hip'] = V(0, 0, -crouch + bz - (0.0 if bob_run else bob))
+        P['hip'] = HO(0, 0, -crouch + bz - (0.0 if bob_run else bob))
         tw = math.cos(2 * math.pi * ph)
         P['hip_r'] = V(lean * 0.4, roll * math.sin(2 * math.pi * ph), -yaw * tw if abs(m.y) > 0.5 else 0)
         P['sp'] = V(lean * 0.3, 0, 0)
@@ -419,12 +458,12 @@ def gait(name, T, v, duty, m=(0, -1, 0), lift=0.3, kick=0.0, bob=0.05, bob_run=F
 
 # ---------------------------------------------------------------------------
 def stance_defense(P, crouch=0.45, width=0.62, lean=22.0):
-    P['hip'] = V(0, 0.08, -crouch)
+    P['hip'] = HO(0, 0.08, -crouch)
     P['hip_r'] = V(lean * 0.5, 0, 0)
     P['sp'] = V(lean * 0.3, 0, 0); P['sp1'] = V(lean * 0.2, 0, 0)
     P['neck'] = V(-lean * 0.6, 0, 0)
     for side, s in SIDES:
-        P['leg_' + side] = leg(side, V(s * width, 0.10, ANKLE_Z), 0, s * 12, 0, kout=0.5)
+        P['leg_' + side] = leg(side, LV(s * width, 0.10, ANKLE_Z), 0, s * 12, 0, kout=0.5)
         P['arm_' + side] = arm_fk(side, swing=20, abd=55, elbow=40, eo=10, wrist=-20, curl=5, thumb=20)
     return P
 
@@ -458,7 +497,7 @@ def make_clips():
     for i, t in enumerate((0.0, 1.0, 2.0)):
         P = base_pose()
         k = 1 if i == 1 else 0
-        P['hip'] = V(0.03 * k, 0, -0.05 - 0.015 * k)
+        P['hip'] = HO(0.03 * k, 0, -0.05 - 0.015 * k)
         P['hip_r'] = V(0, -1.5 * k, 0)
         P['sp1'] = V(-1.0 * k, 0.8 * k, 0)
         P['sp2'] = V(-1.5 * k, 0.8 * k, 0)
@@ -482,11 +521,11 @@ def make_clips():
     keys = []
     for t, b in ((0, 0), (0.75, 1), (1.5, 0)):
         P = base_pose()
-        P['hip'] = V(0, 0.05, -0.30 - 0.03 * b); P['hip_r'] = V(12, 0, -12)
+        P['hip'] = HO(0, 0.05, -0.30 - 0.03 * b); P['hip_r'] = V(12, 0, -12)
         P['sp1'] = V(8, 0, 4); P['sp2'] = V(6, 0, 4); P['neck'] = V(-14, 0, 6)
         for side, s in SIDES:
-            P['leg_' + side] = leg(side, V(s * 0.42, 0.05 - s * 0.25, ANKLE_Z), 0, s * 10, kout=0.35)
-        ball_hold_pose(P, V(-0.40, -0.80, 2.95 + 0.02 * b))
+            P['leg_' + side] = leg(side, LV(s * 0.42, 0.05 - s * 0.25, ANKLE_Z), 0, s * 10, kout=0.35)
+        ball_hold_pose(P, T(-0.40, -0.80, 2.95 + 0.02 * b))
         keys.append((t, P))
     clips.append(clip_keys('hold', keys, loop=True))
 
@@ -528,7 +567,7 @@ def make_clips():
         ball.z = BALL_R + (top.z - BALL_R) * c
         P['ball'] = dict(p=ball, s=1.0, space='root')
         palm_top = top.z + BALL_R + PALM_HALF
-        dz = 0.42 * (1 - math.cos(2 * math.pi * ph)) / 2
+        dz = 0.50 * (1 - math.cos(2 * math.pi * ph)) / 2
         hz = palm_top - dz
         contact = ball.z + BALL_R + PALM_HALF
         hz = max(hz, contact) if ph < 0.18 or ph > 0.82 else hz
@@ -536,91 +575,95 @@ def make_clips():
         n = V(0, 0, -1)
         f = rot_toward(V(0, -1, 0), V(0, 0, -1), 20 + push)
         n = rot_toward(n, V(0, 1, 0), 20 + push)
-        hx = top.lerp(floor_pt, 0.15 * dz / 0.42)
+        hx = top.lerp(floor_pt, 0.15 * dz / 0.50)
         W = V(hx.x, hx.y, hz) - f * PALM_OFF     # palm center rides on top of the ball
         P['arm_' + hand_side] = dict(t=W, pole=V(s * 0.6, 0.6, -0.3), f=f, n=n, curl=15, thumb=20, w=0.0, space='root')
         return P
 
     def dribble_pose(ph):
         P = base_pose()
-        P['hip'] = V(0, 0.08, -0.40); P['hip_r'] = V(16, 0, 10)
+        P['hip'] = HO(0, 0.08, -0.40); P['hip_r'] = V(16, 0, 10)
         P['sp'] = V(6, 0, 0); P['sp1'] = V(6, 0, -6); P['sp2'] = V(4, 0, -4); P['neck'] = V(-18, 0, -8)
         for side, s in SIDES:
-            P['leg_' + side] = leg(side, V(s * 0.50, 0.05 + s * 0.22, ANKLE_Z), 0, s * 12, kout=0.4)
+            P['leg_' + side] = leg(side, LV(s * 0.50, 0.05 + s * 0.22, ANKLE_Z), 0, s * 12, kout=0.4)
         P['arm_L'] = arm_fk('L', swing=35, abd=35, elbow=55, eo=10, wrist=-15, curl=8)
-        return dribble_at(P, ph, V(-0.62, -0.62, 2.45), V(-0.70, -0.80, BALL_R))
+        return dribble_at(P, ph, T(-0.62, -0.62, 2.45), V(-0.70 * SXY, -0.80 * SXY, BALL_R))
     poses = [dribble_pose((fi / 18) % 1) for fi in range(19)]
     clips.append(dict(name='dribble', poses=poses, loop=True, speed=0.0, ball_free=True))
 
     def run_dribble_arms(P, ph):
         tw = math.cos(2 * math.pi * ph)
         P['arm_L'] = arm_fk('L', swing=-30 * tw, abd=12, elbow=75)
-        dribble_at(P, ph, V(-0.55, -1.05, 2.55), V(-0.62, -1.75, BALL_R))
+        dribble_at(P, ph, T(-0.55, -1.05, 2.55), V(-0.62 * SXY, -1.75 * SXY, BALL_R))
     clips.append(gait('dribble_run', T=0.50, v=8.0, duty=0.32, lift=0.28, kick=0.38, bob=0.07, bob_run=True,
                       lean=11, yaw=7, crouch=0.12, stance_off=0.08, contact_pitch=-4, off_pitch=38,
                       swing_pitch=35, arms=run_dribble_arms) | {'ball_free': True})
 
-    # --- jump shot (one hand, from beside the head: the big head rules out an overhead set point)
+    # --- jump shot: two hands up to a set point above the forehead, shooting hand under the
+    # ball, guide hand on its side; jump, release near the top with the arm extended, gooseneck
     def shot_keys(jump=True):
         keys = []
         def P0():
             P = base_pose()
             for side, s in SIDES:
-                P['leg_' + side] = leg(side, V(s * 0.36, 0.05 - s * 0.06, ANKLE_Z), 0, s * 8, kout=0.25)
+                P['leg_' + side] = leg(side, LV(s * 0.36, 0.05 - s * 0.06, ANKLE_Z), 0, s * 8, kout=0.25)
             return P
-        def shoot_arm(P, ball, cock=1.0):
-            P['arm_R'] = hand_on('R', ball, V(0.15, -0.25, 1), V(0, 0.4 + 0.6 * cock, 0.5),
-                                 pole=V(-0.3, -0.2, -1), curl=18, thumb=25)
-            P['arm_L'] = arm_fk('L', swing=60, abd=35, elbow=70, eo=10, wrist=-10, curl=15)
-            P['ball'] = dict(p=V(ball), s=1.0, space='chest')
+        def set_hands(P, ball, cock=1.0):
+            ball = V(ball)
+            P['arm_R'] = hand_on('R', ball, V(0.12, -0.30, 1), V(0, 0.45 + 0.5 * cock, 0.55),
+                                 pole=V(-0.35, 0.1, -1), curl=20, thumb=25)
+            P['arm_L'] = hand_on('L', ball, V(-1, 0.05, 0.15), V(0, -0.25, 1),
+                                 pole=V(0.9, 0.3, -0.6), curl=12, thumb=20)
+            P['ball'] = dict(p=ball, s=1.0, space='chest')
         dip = 0.28 if jump else 0.45
-        # gather: two hands, ball at the belly
-        P = P0(); P['hip'] = V(0, 0.04, -0.25); P['hip_r'] = V(10, 0, 0); P['neck'] = V(-10, 0, 0)
-        ball_hold_pose(P, V(-0.15, -0.80, 3.05)); keys.append((0.0, P))
-        P = P0(); P['hip'] = V(0, 0.08, -0.55); P['hip_r'] = V(18, 0, 0); P['sp1'] = V(4, 0, 0); P['neck'] = V(-18, 0, 0)
-        ball_hold_pose(P, V(-0.25, -0.82, 2.90)); keys.append((dip, P))
-        # rise: ball to the set point beside the head (right side)
+        # gather: two hands, ball at the belly; dip
+        P = P0(); P['hip'] = HO(0, 0.04, -0.25); P['hip_r'] = V(10, 0, 0); P['neck'] = V(-10, 0, 0)
+        ball_hold_pose(P, T(-0.15, -0.80, 3.05)); keys.append((0.0, P))
+        P = P0(); P['hip'] = HO(0, 0.08, -0.55); P['hip_r'] = V(18, 0, 0); P['sp1'] = V(4, 0, 0); P['neck'] = V(-18, 0, 0)
+        ball_hold_pose(P, T(-0.25, -0.82, 2.90)); keys.append((dip, P))
+        # rise: ball up the body to the set point, in front of and just above the forehead
         tj = dip + 0.22
-        P = P0(); P['hip'] = V(0, 0.02, -0.12); P['hip_r'] = V(2, 0, 0); P['neck'] = V(-4, 0, 3)
-        P['clav_R'] = V(10, 0, 0)
-        shoot_arm(P, V(-1.00, -0.62, 4.75))
+        P = P0(); P['hip'] = HO(0, 0.02, -0.12); P['hip_r'] = V(2, 0, 0); P['neck'] = V(-8, 0, 0)
+        P['clav_R'] = V(10, 0, 0); P['clav_L'] = V(6, 0, 0)
+        set_hands(P, V(-0.22, -0.66, 6.50))
         for side, s in SIDES:
             P['leg_' + side] = leg_g(side, s * 0.36, 0.05 - s * 0.06, 20, s * 8, kout=0.25)
         keys.append((tj, P))
         # top of the jump (or up on the toes for a free throw)
         up = 1.05 if jump else 0.0
         rel = tj + (0.24 if jump else 0.30)
-        P = P0(); P['hip'] = V(0, 0.0, up if jump else 0.05); P['hip_r'] = V(-2, 0, 0); P['neck'] = V(-8, 0, 4)
-        P['clav_R'] = V(16, 0, 0)
-        shoot_arm(P, V(-1.08, -0.80, 5.35), 0.6)
+        P = P0(); P['hip'] = HO(0, 0.0, up if jump else 0.05); P['hip_r'] = V(-2, 0, 0); P['neck'] = V(-10, 0, 0)
+        P['clav_R'] = V(16, 0, 0); P['clav_L'] = V(10, 0, 0)
+        set_hands(P, V(-0.26, -0.74, 6.95), 0.6)
         for side, s in SIDES:
             if jump:
-                P['leg_' + side] = leg(side, V(s * 0.34, 0.12 - s * 0.06, ANKLE_Z + up + 0.10), 35, s * 6, 0, kout=0.2)
+                P['leg_' + side] = leg(side, LV(s * 0.34, 0.12 - s * 0.06, ANKLE_Z + up + 0.10), 35, s * 6, 0, kout=0.2)
             else:
                 P['leg_' + side] = leg_g(side, s * 0.36, 0.05 - s * 0.06, 32, s * 8, kout=0.2)
         keys.append((rel - 0.06, P))
-        P = copy_pose(P); P['ball'] = dict(p=V(-1.12, -0.88, 5.55), s=0.0, space='chest'); keys.append((rel, P))
-        # release: arm extends up and out, wrist flicks, the ball leaves the hand
+        P = copy_pose(P); P['arm_L'] = arm_fk('L', swing=125, abd=30, elbow=35, wrist=0, curl=12)
+        P['arm_R'] = hand_on('R', V(-0.30, -0.86, 7.35), V(0.1, -0.45, 1), V(0, 0.2, 0.7), pole=V(-0.35, 0.1, -1), curl=22, thumb=25)
+        P['ball'] = dict(p=V(-0.30, -0.86, 7.35), s=0.0, space='chest'); keys.append((rel, P))
+        # follow-through: arm extended up and out, wrist snapped down
         P = copy_pose(P)
-        P['hip'] = V(0, 0.0, up * 0.98 if jump else 0.06)
-        P['arm_R'] = arm_fk('R', swing=150, abd=22, elbow=8, wrist=70, curl=40, thumb=20)
-        P['arm_L'] = arm_fk('L', swing=70, abd=40, elbow=40, wrist=10, curl=10)
-        P['ball'] = dict(p=V(-1.25, -1.15, 6.0), s=0.0, space='chest')
+        P['hip'] = HO(0, 0.0, up * 0.98 if jump else 0.06)
+        P['arm_R'] = arm_fk('R', swing=158, abd=14, elbow=6, wrist=75, curl=40, thumb=20)
+        P['arm_L'] = arm_fk('L', swing=118, abd=32, elbow=30, wrist=5, curl=10)
+        P['ball'] = dict(p=V(-0.34, -1.25, 7.85), s=0.0, space='chest')
         keys.append((rel + 0.05, P))
-        # touchdown on the balls of the feet, then land / settle
         tl = rel + (0.28 if jump else 0.30)
         if jump:
-            P = copy_pose(P); P['hip'] = V(0, 0.02, 0.10)
+            P = copy_pose(P); P['hip'] = HO(0, 0.02, 0.10)
             for side, s in SIDES:
                 P['leg_' + side] = leg_g(side, s * 0.37, 0.02 - s * 0.06, 28, s * 8, kout=0.25)
             keys.append((tl - 0.07, P))
-        P = copy_pose(P); P['hip'] = V(0, 0.05, -0.38 if jump else -0.08); P['hip_r'] = V(12 if jump else 3, 0, 0)
+        P = copy_pose(P); P['hip'] = HO(0, 0.05, -0.38 if jump else -0.08); P['hip_r'] = V(12 if jump else 3, 0, 0)
         P['neck'] = V(-12, 0, 0)
         for side, s in SIDES:
-            P['leg_' + side] = leg(side, V(s * 0.38, 0.0 - s * 0.06, ANKLE_Z), 0, s * 8, kout=0.3)
-        P['arm_R'] = arm_fk('R', swing=135, abd=22, elbow=15, wrist=70, curl=40)
+            P['leg_' + side] = leg(side, LV(s * 0.38, 0.0 - s * 0.06, ANKLE_Z), 0, s * 8, kout=0.3)
+        P['arm_R'] = arm_fk('R', swing=140, abd=16, elbow=15, wrist=70, curl=40)
         keys.append((tl, P))
-        P = copy_pose(P); P['hip'] = V(0, 0, -0.05); P['hip_r'] = V(0, 0, 0); P['neck'] = V(0, 0, 0)
+        P = copy_pose(P); P['hip'] = HO(0, 0, -0.05); P['hip_r'] = V(0, 0, 0); P['neck'] = V(0, 0, 0)
         P['arm_R'] = arm_fk('R', swing=60, abd=18, elbow=40, wrist=30, curl=20)
         P['arm_L'] = arm_fk('L', swing=25, abd=18, elbow=30)
         keys.append((tl + 0.35, P))
@@ -633,32 +676,37 @@ def make_clips():
 
     # --- layup (right hand, off the left foot) ---------------------------------
     keys = []
-    P = base_pose(); P['hip'] = V(0, 0, -0.18); P['hip_r'] = V(10, 0, 0)
+    P = base_pose(); P['hip'] = HO(0, 0, -0.18); P['hip_r'] = V(10, 0, 0)
     P['leg_R'] = leg_g('R', -0.27, -0.60, -8); P['leg_L'] = leg_g('L', 0.27, 0.55, 30)
-    ball_hold_pose(P, V(-0.20, -0.80, 3.10)); keys.append((0.0, P))
-    P = copy_pose(P); P['hip'] = V(0, 0, -0.30)
+    ball_hold_pose(P, T(-0.20, -0.80, 3.10)); keys.append((0.0, P))
+    P = copy_pose(P); P['hip'] = HO(0, 0, -0.30)
     P['leg_R'] = leg_g('R', -0.27, 0.55, 30); P['leg_L'] = leg_g('L', 0.27, -0.65, -10)
-    ball_hold_pose(P, V(-0.10, -0.80, 3.25)); keys.append((0.30, P))
+    ball_hold_pose(P, T(-0.10, -0.80, 3.25)); keys.append((0.30, P))
     # plant left, gather, drive right knee
-    P = copy_pose(P); P['hip'] = V(0, 0.05, -0.45); P['hip_r'] = V(16, 0, 0)
-    P['leg_L'] = leg_g('L', 0.27, -0.10, 0); P['leg_R'] = leg('R', V(-0.27, 0.30, ANKLE_Z + 0.35), 30)
-    ball_hold_pose(P, V(-0.30, -0.82, 3.55)); keys.append((0.52, P))
-    # takeoff and rise: right knee up, ball up on the right
-    P = copy_pose(P); P['hip'] = V(0, 0, 0.75); P['hip_r'] = V(-4, 0, 0); P['neck'] = V(-8, 0, 0)
-    P['leg_L'] = leg('L', V(0.27, 0.40, ANKLE_Z + 0.45), 40, toe=0)
-    P['leg_R'] = leg('R', V(-0.30, -0.75, ANKLE_Z + 1.55), 25)
+    P = copy_pose(P); P['hip'] = HO(0, 0.05, -0.45); P['hip_r'] = V(16, 0, 0)
+    P['leg_L'] = leg_g('L', 0.27, -0.10, 0); P['leg_R'] = leg('R', LV(-0.27, 0.30, ANKLE_Z + 0.45), 30)
+    ball_hold_pose(P, T(-0.30, -0.82, 3.55)); keys.append((0.52, P))
+    # takeoff and rise: right knee up, ball carried up on the right, left hand on it
+    P = copy_pose(P); P['hip'] = HO(0, 0, 0.75); P['hip_r'] = V(-4, 0, 0); P['neck'] = V(-10, 0, 0)
+    P['leg_L'] = leg('L', LV(0.27, 0.40, ANKLE_Z + 0.45), 40, toe=0)
+    P['leg_R'] = leg('R', LV(-0.30, -0.75, ANKLE_Z + 1.75), 25)
     P['clav_R'] = V(14, 0, 0)
-    P['arm_R'] = hand_on('R', V(-1.05, -0.85, 5.25), V(0.15, -0.2, 1), V(0, 0.2, 0.6), pole=V(-0.3, -0.1, -1))
-    P['arm_L'] = arm_fk('L', swing=60, abd=35, elbow=60)
-    P['ball'] = dict(p=V(-1.05, -0.85, 5.25), s=1.0, space='chest'); keys.append((0.80, P))
-    P = copy_pose(P); P['hip'] = V(0, 0, 0.90); P['ball'] = dict(p=V(-1.12, -0.95, 5.5), s=0.0, space='chest')
+    bl = V(-0.40, -0.80, 6.70)
+    P['arm_R'] = hand_on('R', bl, V(0.12, -0.25, 1), V(0, 0.3, 0.6), pole=V(-0.35, 0.1, -1))
+    P['arm_L'] = hand_on('L', bl, V(-1, 0.05, 0.1), V(0, -0.2, 1), pole=V(0.9, 0.3, -0.6), curl=12)
+    P['ball'] = dict(p=bl, s=1.0, space='chest'); keys.append((0.80, P))
+    P = copy_pose(P); P['hip'] = HO(0, 0, 0.90)
+    P['arm_L'] = arm_fk('L', swing=75, abd=35, elbow=55)
+    bl = V(-0.46, -0.92, 7.30)
+    P['arm_R'] = hand_on('R', bl, V(0.1, -0.35, 1), V(0, 0.25, 0.7), pole=V(-0.35, 0.1, -1))
+    P['ball'] = dict(p=bl, s=0.0, space='chest')
     keys.append((0.90, P))
-    P = copy_pose(P); P['hip'] = V(0, 0, 0.95)
-    P['arm_R'] = arm_fk('R', swing=158, abd=26, elbow=5, wrist=45, curl=30)
+    P = copy_pose(P); P['hip'] = HO(0, 0, 0.95)
+    P['arm_R'] = arm_fk('R', swing=162, abd=20, elbow=5, wrist=45, curl=30)
     P['arm_L'] = arm_fk('L', swing=60, abd=35, elbow=40)
-    P['ball'] = dict(p=V(-1.3, -1.1, 6.1), s=0.0, space='chest'); keys.append((0.95, P))
-    P = copy_pose(P); P['hip'] = V(0, 0.05, -0.40); P['hip_r'] = V(12, 0, 0)
-    P['leg_L'] = leg('L', V(0.36, 0.0, ANKLE_Z), 0, kout=0.3); P['leg_R'] = leg('R', V(-0.36, -0.10, ANKLE_Z), 0, kout=0.3)
+    P['ball'] = dict(p=V(-0.5, -1.2, 7.9), s=0.0, space='chest'); keys.append((0.95, P))
+    P = copy_pose(P); P['hip'] = HO(0, 0.05, -0.40); P['hip_r'] = V(12, 0, 0)
+    P['leg_L'] = leg('L', LV(0.36, 0.0, ANKLE_Z), 0, kout=0.3); P['leg_R'] = leg('R', LV(-0.36, -0.10, ANKLE_Z), 0, kout=0.3)
     P['arm_R'] = arm_fk('R', swing=60, abd=20, elbow=40); P['arm_L'] = arm_fk('L', swing=30, abd=20, elbow=40)
     keys.append((1.30, P))
     keys.append((1.75, base_pose()))
@@ -666,19 +714,19 @@ def make_clips():
 
     # --- chest pass -------------------------------------------------------------
     keys = []
-    P = base_pose(); P['hip'] = V(0, 0.04, -0.22); P['hip_r'] = V(8, 0, 0)
-    ball_hold_pose(P, V(0, -0.72, 3.45)); keys.append((0.0, P))
-    P = copy_pose(P); P['hip'] = V(0, 0.0, -0.30)
+    P = base_pose(); P['hip'] = HO(0, 0.04, -0.22); P['hip_r'] = V(8, 0, 0)
+    ball_hold_pose(P, T(0, -0.72, 3.45)); keys.append((0.0, P))
+    P = copy_pose(P); P['hip'] = HO(0, 0.0, -0.30)
     P['leg_L'] = leg_g('L', 0.30, -0.55, -6); P['leg_R'] = leg_g('R', -0.27, 0.35, 18)
-    ball_hold_pose(P, V(0, -0.62, 3.40)); keys.append((0.20, P))
+    ball_hold_pose(P, T(0, -0.62, 3.40)); keys.append((0.20, P))
     # push: hands drive the ball forward, thumbs turn down
     P = copy_pose(P); P['hip_r'] = V(14, 0, 0); P['sp1'] = V(6, 0, 0)
-    ball_hold_pose(P, V(0, -1.35, 3.62)); keys.append((0.31, P))
+    ball_hold_pose(P, T(0, -1.35, 3.62)); keys.append((0.31, P))
     P = copy_pose(P); P['ball']['s'] = 0.0; keys.append((0.33, P))
     P = copy_pose(P)
     for side, s in SIDES:
         P['arm_' + side] = arm_fk(side, swing=88, abd=12, elbow=4, eo=-30, wrist=-25, curl=5, thumb=30)
-    P['ball'] = dict(p=V(0, -2.0, 3.75), s=0.0, space='chest'); keys.append((0.40, P))
+    P['ball'] = dict(p=T(0, -2.0, 3.75), s=0.0, space='chest'); keys.append((0.40, P))
     P = copy_pose(P); keys.append((0.52, P))
     keys.append((0.95, base_pose()))
     clips.append(clip_keys('pass', keys, extra=dict(release=0.32)))
@@ -687,38 +735,38 @@ def make_clips():
     keys = []
     def reb_legs(P, up=0.0, wide=0.45, pitch=0.0):
         for side, s in SIDES:
-            P['leg_' + side] = leg(side, V(s * wide, 0.05, ANKLE_Z + up), pitch, s * 10, kout=0.4)
-    P = base_pose(); P['hip'] = V(0, 0.08, -0.30); P['hip_r'] = V(14, 0, 0); P['neck'] = V(-20, 0, 0); reb_legs(P)
+            P['leg_' + side] = leg(side, LV(s * wide, 0.05, ANKLE_Z + up), pitch, s * 10, kout=0.4)
+    P = base_pose(); P['hip'] = HO(0, 0.08, -0.30); P['hip_r'] = V(14, 0, 0); P['neck'] = V(-20, 0, 0); reb_legs(P)
     for side, s in SIDES:
         P['arm_' + side] = arm_fk(side, swing=70, abd=30, elbow=60, wrist=-10)
     keys.append((0.0, P))
-    P = copy_pose(P); P['hip'] = V(0, 0.10, -0.62); P['hip_r'] = V(22, 0, 0); keys.append((0.28, P))
-    P = copy_pose(P); P['hip'] = V(0, 0, 1.15); P['hip_r'] = V(-4, 0, 0); P['neck'] = V(-10, 0, 0)
+    P = copy_pose(P); P['hip'] = HO(0, 0.10, -0.62); P['hip_r'] = V(22, 0, 0); keys.append((0.28, P))
+    P = copy_pose(P); P['hip'] = HO(0, 0, 1.15); P['hip_r'] = V(-4, 0, 0); P['neck'] = V(-10, 0, 0)
     reb_legs(P, up=1.18, wide=0.36, pitch=40)
     for side, s in SIDES:
         P['clav_' + side] = V(16, 0, 0)
         P['arm_' + side] = arm_fk(side, swing=160, abd=24, elbow=10, wrist=10, curl=20)
     keys.append((0.62, P))
-    P = copy_pose(P); P['hip'] = V(0, 0, 1.12)
-    ball_hold_pose(P, V(0, -1.30, 4.95))
+    P = copy_pose(P); P['hip'] = HO(0, 0, 1.12)
+    ball_hold_pose(P, V(0, -0.62, 7.25))
     P['clav_L'] = V(14, 0, 0); P['clav_R'] = V(14, 0, 0)
     keys.append((0.70, P))
-    P = copy_pose(P); P['hip'] = V(0, 0.10, -0.55); P['hip_r'] = V(20, 0, 0); P['neck'] = V(-12, 0, 0)
+    P = copy_pose(P); P['hip'] = HO(0, 0.10, -0.55); P['hip_r'] = V(20, 0, 0); P['neck'] = V(-12, 0, 0)
     P['clav_L'] = V(0, 0, 0); P['clav_R'] = V(0, 0, 0)
     reb_legs(P, wide=0.55)
-    ball_hold_pose(P, V(0, -0.78, 3.85))
+    ball_hold_pose(P, T(0, -0.78, 3.85))
     for side, s in SIDES:
         P['arm_' + side]['pole'] = V(s * 1.0, 0.3, -0.2)
     keys.append((0.98, P))
-    P = copy_pose(P); P['hip'] = V(0, 0.06, -0.32); P['hip_r'] = V(12, 0, 0); keys.append((1.40, P))
+    P = copy_pose(P); P['hip'] = HO(0, 0.06, -0.32); P['hip_r'] = V(12, 0, 0); keys.append((1.40, P))
     clips.append(clip_keys('rebound', keys, extra=dict(catch=0.70)))
 
     # --- celebrate (fist pump) ---------------------------------------------------
     keys = []
     for t, k in ((0, 0), (0.2, 1), (0.4, 0), (0.6, 1), (0.8, 0)):
-        P = base_pose(); P['hip'] = V(0, 0, -0.10 + 0.20 * k); P['neck'] = V(-12 * k, 0, 0)
+        P = base_pose(); P['hip'] = HO(0, 0, -0.10 + 0.20 * k); P['neck'] = V(-12 * k, 0, 0)
         for side, s in SIDES:
-            P['leg_' + side] = leg(side, V(s * 0.34, 0.05, ANKLE_Z + 0.42 * k), 25 * k, kout=0.2)
+            P['leg_' + side] = leg(side, LV(s * 0.34, 0.05, ANKLE_Z + 0.42 * k), 25 * k, kout=0.2)
         P['arm_R'] = arm_fk('R', swing=150 + 15 * k, abd=26, elbow=60 - 40 * k, curl=80, thumb=60)
         P['arm_L'] = arm_fk('L', swing=20, abd=25, elbow=70, curl=80, thumb=60)
         keys.append((t, P))
